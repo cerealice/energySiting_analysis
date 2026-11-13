@@ -46,6 +46,13 @@ CACHE = Path(os.environ.get("ES_EMB_CACHE", DIR / "cache"))
 # model weights from the Hugging Face Hub: keep them with the project so the
 # offline job finds what the login node downloaded
 os.environ.setdefault("HF_HOME", str(CACHE / "huggingface"))
+# Login nodes cap the number of threads per user: Hugging Face's Rust "xet" downloader
+# spawns many and panics ("failed to spawn thread … Resource temporarily unavailable").
+# Plain HTTP downloads and a few threads are enough.
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "0")
+for _v in ("RAYON_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+    os.environ.setdefault(_v, "4")
 
 PRODUCTS = {
     "geoclip": ("geoclip", None, "cells"),
@@ -239,8 +246,10 @@ def fetch():
                 print(f"  ok        {name} cached (embedded in the job)")
         except SystemExit as e:
             return [str(e)]
-        except Exception as e:  # noqa: BLE001
-            problems.append(f"embeddings {k}: {e}")
+        except KeyboardInterrupt:
+            raise
+        except BaseException as e:  # noqa: BLE001 — Rust panics (pyo3) are BaseException
+            problems.append(f"embeddings {k}: {type(e).__name__}: {e}")
     return problems
 
 
@@ -275,7 +284,9 @@ def run():
                              "on the login node first")
         try:
             compute(k, lonlat, encs)
-        except (SystemExit, Exception) as e:  # noqa: BLE001 — embeddings are optional
+        except KeyboardInterrupt:
+            raise
+        except BaseException as e:  # noqa: BLE001 — embeddings are optional
             print(f"  WARNING: embeddings {k} skipped: {e}")
             continue
         e = np.load(raw_path(k)).astype(np.float32)
