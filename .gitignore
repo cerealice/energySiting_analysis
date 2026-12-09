@@ -37,3 +37,6 @@ data/raw_downloads/worldclim/
 # Python port
 __pycache__/
 *.pyc
+
+# MACRO Julia environment (created on the cluster)
+python/macro_italy/julia/

@@ -1,0 +1,148 @@
+#!/bin/bash
+# ═════════════════════════════════════════════════════════════════════════════
+#  run_macro.sh — MACRO (MacroEnergy.jl) Italy: technical availability vs realised siting
+#
+#  Needs the siting pipeline's outputs (derived/py/pred_xg_s.tif, pred_xg_w.tif and the
+#  1 km layers in data/processed_data/variables). From the repository root:
+#
+#      bash python/run_macro.sh prepare   # LOGIN node: Julia + MacroEnergy + HiGHS, OPSD data, build cases
+#      bash python/run_macro.sh submit    # batch job: solve the three cases, then summarise
+#      bash python/run_macro.sh local     # solve here (small cases / testing)
+#      bash python/run_macro.sh summary   # print the summary of finished runs
+#
+#  Settings (export before running):
+#      ES_MACRO_WEEKS   representative weeks (default 12; 52 = full year)
+#      ES_MACRO_CO2_PRICE (€/t, 100)  ES_MACRO_GAS_PRICE (€/MWh_th, 35)
+#      ES_MACRO_SOLAR_GW / ES_MACRO_WIND_GW   new-build budget of the siting cases (59 / 17)
+#      JULIA_MODULE     module providing julia, if the cluster has one (e.g. "julia/1.11")
+#      CONDA_ENV / ENV_DIR / PY_MODULE        as in run_all.sh (Python env of the pipeline)
+# ═════════════════════════════════════════════════════════════════════════════
+
+#BSUB -J macro_italy
+#BSUB -o logs/macro_italy_%J.out
+#BSUB -e logs/macro_italy_%J.err
+#BSUB -q p_macro
+#BSUB -n 8
+#BSUB -P 0588
+#BSUB -R "span[ptile=8]"
+#BSUB -R "rusage[mem=32G]"
+#BSUB -app macro
+#BSUB -W 6:00
+
+#SBATCH --job-name=macro_italy
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=32G
+#SBATCH --time=06:00:00
+#SBATCH --output=logs/macro_italy_%j.out
+
+set -eo pipefail
+
+PY_MODULE="${PY_MODULE:-}"
+CONDA_ENV="${CONDA_ENV:-}"
+ENV_DIR="${ENV_DIR:-$HOME/venvs/energysiting}"
+JULIA_MODULE="${JULIA_MODULE:-}"
+
+if [[ -n "${LSB_JOBID:-}" || -n "${SLURM_JOB_ID:-}" ]]; then
+    IN_JOB=1
+    ES_ROOT="${ES_ROOT:?ES_ROOT not set inside the job — submit with: bash python/run_macro.sh submit}"
+else
+    IN_JOB=0
+    ES_ROOT="${ES_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+fi
+export ES_ROOT
+cd "$ES_ROOT"
+export PYTHONPATH="$ES_ROOT/python${PYTHONPATH:+:$PYTHONPATH}"
+JPROJ="$ES_ROOT/python/macro_italy/julia"
+CASES="$ES_ROOT/derived/macro_italy"
+
+log() { echo "[$(date +%H:%M:%S)] $*"; }
+
+python_env() {
+    if [[ -n "$PY_MODULE" ]]; then module load "$PY_MODULE"; fi
+    if [[ -n "$CONDA_ENV" ]]; then
+        eval "$(conda shell.bash hook)"; conda activate "$CONDA_ENV"
+    else
+        # shellcheck disable=SC1091
+        source "$ENV_DIR/bin/activate"
+    fi
+}
+
+find_julia() {
+    if [[ -n "$JULIA_MODULE" ]]; then
+        type module &>/dev/null || source /etc/profile.d/modules.sh 2>/dev/null || true
+        module load "$JULIA_MODULE"
+    fi
+    for d in "$HOME/.juliaup/bin" "$HOME/.local/bin" "$HOME/packages/julias"; do
+        [[ -d "$d" ]] && export PATH="$d:$PATH"
+    done
+    command -v julia &>/dev/null
+}
+
+install_julia() {
+    # 1) juliaup (official installer); 2) jill via pip (uses Python's certificates)
+    log "Installing Julia (juliaup)"
+    if curl -fsSL --cacert "$(python -m certifi)" https://install.julialang.org | sh -s -- --yes --default-channel release; then
+        export PATH="$HOME/.juliaup/bin:$PATH"
+    else
+        log "juliaup failed — trying jill (pip)"
+        pip install -q jill && jill install --confirm --install_dir "$HOME/packages/julias" --symlink_dir "$HOME/.local/bin"
+        export PATH="$HOME/.local/bin:$PATH"
+    fi
+    command -v julia &>/dev/null || { echo "Could not install Julia; set JULIA_MODULE to a cluster module" >&2; exit 1; }
+}
+
+prepare() {
+    python_env
+    log "1/3  Julia + MacroEnergy.jl + HiGHS"
+    find_julia || install_julia
+    julia --version
+    mkdir -p "$JPROJ"
+    SSL_CERT_FILE="$(python -m certifi)" JULIA_SSL_CA_ROOTS_PATH="$(python -m certifi)" \
+        julia --project="$JPROJ" -e 'using Pkg; Pkg.add(["MacroEnergy", "HiGHS"]); Pkg.precompile();
+                                       using MacroEnergy; println("MacroEnergy ", pkgversion(MacroEnergy))'
+    log "2/3  Open Power System Data hourly series (124 MB)"
+    python python/macro_italy/build_case.py fetch
+    log "3/3  Building the cases"
+    python python/macro_italy/build_case.py
+    log "Ready. Submit with: bash python/run_macro.sh submit"
+}
+
+solve_all() {
+    python_env
+    find_julia || { echo "julia not found — run prepare on the login node first" >&2; exit 1; }
+    export ES_N_JOBS="${LSB_DJOB_NUMPROC:-${SLURM_CPUS_PER_TASK:-$(nproc)}}"
+    export JULIA_PKG_OFFLINE=true
+    for case in technical siting siting_x2; do
+        [[ -f "$CASES/$case/system_data.json" ]] || { echo "missing case $case — run prepare" >&2; exit 1; }
+        log "Solving $case"
+        julia --project="$JPROJ" python/macro_italy/run_case.jl "$CASES/$case"
+    done
+    python python/macro_italy/summarize.py
+}
+
+submit() {
+    mkdir -p logs
+    if command -v bsub &>/dev/null; then
+        ES_ROOT="$ES_ROOT" PY_MODULE="$PY_MODULE" CONDA_ENV="$CONDA_ENV" ENV_DIR="$ENV_DIR" \
+            JULIA_MODULE="$JULIA_MODULE" bsub < "$ES_ROOT/python/run_macro.sh"
+    elif command -v sbatch &>/dev/null; then
+        sbatch --export=ALL,ES_ROOT="$ES_ROOT",PY_MODULE="$PY_MODULE",CONDA_ENV="$CONDA_ENV",ENV_DIR="$ENV_DIR",JULIA_MODULE="$JULIA_MODULE" \
+            "$ES_ROOT/python/run_macro.sh"
+    else
+        echo "Neither bsub nor sbatch found — use: bash python/run_macro.sh local" >&2; exit 1
+    fi
+    log "Logs: $ES_ROOT/logs/macro_italy_*.out"
+}
+
+if [[ "$IN_JOB" == 1 ]]; then
+    solve_all
+    exit 0
+fi
+
+case "${1:-}" in
+    prepare) prepare ;;
+    submit)  submit ;;
+    local)   solve_all ;;
+    summary) python_env && python python/macro_italy/summarize.py ;;
+    *)       sed -n '2,20p' "$0"; exit 1 ;;
+esac
