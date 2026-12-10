@@ -17,7 +17,8 @@ ZONES = ["NORD", "CNOR", "CSUD", "SUD", "SICI", "SARD"]
 
 
 def results_dir(case):
-    cands = sorted([p for p in case.glob("results*") if (p / "capacity.csv").exists()],
+    # MACRO 0.3 writes <case>/results_NNN/results/*.csv
+    cands = sorted([p.parent for p in case.glob("results*/**/capacity.csv")],
                    key=lambda p: p.stat().st_mtime)
     return cands[-1] if cands else None
 
@@ -53,7 +54,10 @@ def one(case):
             if len(tot):
                 cost = float(tot.value.iloc[0])
                 break
-    return cap.assign(scenario=case.name), cost
+    co2 = None
+    if (rd / "co2_cap_duals.csv").exists():
+        co2 = float(pd.read_csv(rd / "co2_cap_duals.csv").CO2_Slack.iloc[0]) / 1e6
+    return cap.assign(scenario=case.name), cost, co2
 
 
 def run():
@@ -63,10 +67,11 @@ def run():
         if r is None:
             print(f"  {case.name}: no results yet")
             continue
-        cap, cost = r
+        cap, cost, co2 = r
         new = cap[cap.variable == "new_capacity"].groupby("tech").value.sum() / 1000
         tot = cap[cap.variable == "capacity"].groupby("tech").value.sum() / 1000
         rows.append({"scenario": case.name, "total_cost_bn_eur": None if cost is None else cost / 1e9,
+                     "co2_Mt": co2,
                      **{f"new_{k}_GW": v for k, v in new.items()},
                      **{f"total_{k}_GW": v for k, v in tot.items()}})
         z = cap[(cap.variable == "new_capacity") & cap.tech.isin(["solar (new)", "wind (new)", "battery",
@@ -81,7 +86,7 @@ def run():
     bz = pd.concat(by_zone, axis=1).fillna(0).round(2)
     bz.to_csv(OUT / "summary_by_zone.csv")
     pd.set_option("display.width", 200)
-    keep = [c for c in s.columns if c.startswith(("total_cost", "cost_vs", "new_"))]
+    keep = [c for c in s.columns if c.startswith(("total_cost", "cost_vs", "co2", "new_"))]
     print("\n" + "═" * 70 + "\n  MACRO Italy — preliminary results (GW, bn €/yr)\n" + "═" * 70)
     print(s[keep].round(2).T.to_string())
     print("\nNew capacity by zone (GW):")
