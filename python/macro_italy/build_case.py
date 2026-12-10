@@ -100,9 +100,38 @@ def fetch():
     if OPSD.exists():
         print(f"  ok        {OPSD.relative_to(config.ROOT)}")
         return
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from energysiting.setup._geo import download
-    download(OPSD_URL, OPSD)
+    import shutil
+    import subprocess
+
+    import requests
+    OPSD.parent.mkdir(parents=True, exist_ok=True)
+    tmp = OPSD.with_suffix(".part")
+    # The OPSD server's certificate chain fails Python's (certifi) check on some clusters:
+    # try certifi, then the system CA bundles (which carry any institutional CA), then curl/wget.
+    bundles = [True] + [b for b in ("/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/certs/ca-certificates.crt",
+                                    "/etc/ssl/cert.pem") if Path(b).exists()]
+    for verify in bundles:
+        try:
+            with requests.get(OPSD_URL, stream=True, timeout=600, verify=verify) as r:
+                r.raise_for_status()
+                with open(tmp, "wb") as f:
+                    for chunk in r.iter_content(1 << 20):
+                        f.write(chunk)
+            tmp.replace(OPSD)
+            print(f"  downloaded {OPSD.relative_to(config.ROOT)} (CA: {'certifi' if verify is True else verify})")
+            return
+        except requests.exceptions.SSLError as e:
+            print(f"  certificate check failed with {'certifi' if verify is True else verify}: {e.__class__.__name__}")
+    for cmd in (["curl", "-fL", "--retry", "3", "-o", str(tmp), OPSD_URL],
+                ["wget", "-O", str(tmp), OPSD_URL]):
+        if shutil.which(cmd[0]) and subprocess.run(cmd).returncode == 0:
+            tmp.replace(OPSD)
+            print(f"  downloaded {OPSD.relative_to(config.ROOT)} with {cmd[0]}")
+            return
+    raise SystemExit(
+        f"Could not download the OPSD time series (certificate problem).\n"
+        f"Download it in a browser: {OPSD_URL}\n"
+        f"and copy it to {OPSD} (e.g. with scp), then rerun: bash python/run_macro.sh prepare")
 
 
 def hourly():
