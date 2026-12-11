@@ -11,7 +11,10 @@
 #      bash python/run_macro.sh summary   # print the summary of finished runs
 #
 #  Settings (export before running):
-#      ES_MACRO_WEEKS   representative weeks (default 12; 52 = full year)
+#      ES_MACRO_RUN     output folder under derived/macro_italy/ (default v2)
+#      ES_MACRO_WEEKS   52 = full year (default); fewer = representative weeks
+#      ES_MACRO_SCENARIOS  technical,technical_social,siting_weighted,siting (default; also siting_x2)
+#      ES_MACRO_LINK_MAX_GW  new capacity per inter-zonal link (3; -1 = no cap)
 #      ES_MACRO_CO2_PRICE (€/t, 100)  ES_MACRO_GAS_PRICE (€/MWh_th, 35)
 #      ES_MACRO_SOLAR_GW / ES_MACRO_WIND_GW   new-build budget of the siting cases (59 / 17)
 #      JULIA_MODULE     module providing julia, if the cluster has one (e.g. "julia/1.11")
@@ -25,14 +28,14 @@
 #BSUB -n 8
 #BSUB -P 0588
 #BSUB -R "span[ptile=8]"
-#BSUB -R "rusage[mem=32G]"
+#BSUB -R "rusage[mem=64G]"
 #BSUB -app macro
-#BSUB -W 6:00
+#BSUB -W 12:00
 
 #SBATCH --job-name=macro_italy
 #SBATCH --cpus-per-task=8
-#SBATCH --mem=32G
-#SBATCH --time=06:00:00
+#SBATCH --mem=64G
+#SBATCH --time=12:00:00
 #SBATCH --output=logs/macro_italy_%j.out
 
 set -eo pipefail
@@ -53,7 +56,8 @@ export ES_ROOT
 cd "$ES_ROOT"
 export PYTHONPATH="$ES_ROOT/python${PYTHONPATH:+:$PYTHONPATH}"
 JPROJ="$ES_ROOT/python/macro_italy/julia"
-CASES="$ES_ROOT/derived/macro_italy"
+export ES_MACRO_RUN="${ES_MACRO_RUN:-v2}"
+CASES="$ES_ROOT/derived/macro_italy/$ES_MACRO_RUN"
 
 log() { echo "[$(date +%H:%M:%S)] $*"; }
 
@@ -112,8 +116,10 @@ solve_all() {
     find_julia || { echo "julia not found — run prepare on the login node first" >&2; exit 1; }
     export ES_N_JOBS="${LSB_DJOB_NUMPROC:-${SLURM_CPUS_PER_TASK:-$(nproc)}}"
     export JULIA_PKG_OFFLINE=true
-    for case in technical siting siting_x2; do
-        [[ -f "$CASES/$case/system_data.json" ]] || { echo "missing case $case — run prepare" >&2; exit 1; }
+    ls "$CASES"/*/system_data.json &>/dev/null || { echo "no cases in $CASES — run prepare" >&2; exit 1; }
+    for d in "$CASES"/*/; do
+        case="$(basename "$d")"
+        [[ -f "$d/system_data.json" ]] || continue
         log "Solving $case"
         julia --project="$JPROJ" python/macro_italy/run_case.jl "$CASES/$case"
     done
@@ -124,9 +130,9 @@ submit() {
     mkdir -p logs
     if command -v bsub &>/dev/null; then
         ES_ROOT="$ES_ROOT" PY_MODULE="$PY_MODULE" CONDA_ENV="$CONDA_ENV" ENV_DIR="$ENV_DIR" \
-            JULIA_MODULE="$JULIA_MODULE" bsub < "$ES_ROOT/python/run_macro.sh"
+            JULIA_MODULE="$JULIA_MODULE" ES_MACRO_RUN="$ES_MACRO_RUN" bsub < "$ES_ROOT/python/run_macro.sh"
     elif command -v sbatch &>/dev/null; then
-        sbatch --export=ALL,ES_ROOT="$ES_ROOT",PY_MODULE="$PY_MODULE",CONDA_ENV="$CONDA_ENV",ENV_DIR="$ENV_DIR",JULIA_MODULE="$JULIA_MODULE" \
+        sbatch --export=ALL,ES_ROOT="$ES_ROOT",PY_MODULE="$PY_MODULE",CONDA_ENV="$CONDA_ENV",ENV_DIR="$ENV_DIR",JULIA_MODULE="$JULIA_MODULE",ES_MACRO_RUN="$ES_MACRO_RUN" \
             "$ES_ROOT/python/run_macro.sh"
     else
         echo "Neither bsub nor sbatch found — use: bash python/run_macro.sh local" >&2; exit 1

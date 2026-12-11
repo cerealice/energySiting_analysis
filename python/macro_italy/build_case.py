@@ -14,6 +14,13 @@ NEW solar and wind each zone may build, per resource class:
               zones and resource classes in proportion to Σ p·eligible area,
               i.e. new capacity goes where plants are actually built.
   siting_x2   As siting with twice the budget (how binding is the budget?).
+  technical_social   technical × 10 % (Tröndle et al.'s 'technical-social' potential).
+  siting_weighted    each cell's eligible land × its CALIBRATED siting probability (the GBM
+              score shifted so that probabilities over Italy add up to the number of 1 km cells
+              that got a plant in 2017–2025), × power density.
+Default set: technical, technical_social, siting_weighted, siting (ES_MACRO_SCENARIOS).
+Default time: the full year, 52 weeks × 168 h (ES_MACRO_WEEKS). Links cost ~75 k€/MW-yr onshore,
+~135 k€/MW-yr subsea, with at most 3 GW of new capacity per link (ES_MACRO_LINK_MAX_GW).
 
 Resource classes: in each zone the eligible cells are split into ES_MACRO_CLASSES
 (default 4) quantile bins of the 1 km capacity factor (Global Solar Atlas PVOUT/8760,
@@ -41,14 +48,15 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from energysiting import config, raster  # noqa: E402
 
-OUT = config.DERIVED / "macro_italy"
+RUN = os.environ.get("ES_MACRO_RUN", "v2")                     # cases go to derived/macro_italy/<RUN>/
+OUT = config.DERIVED / "macro_italy" / RUN
 RAW = config.RAW / "opsd"
 OPSD_URL = ("https://data.open-power-system-data.org/time_series/2020-10-06/"
             "time_series_60min_singleindex.csv")
 OPSD = RAW / "time_series_60min_singleindex.csv"
 YEAR = 2019
 N_CLASSES = int(os.environ.get("ES_MACRO_CLASSES", "4"))
-REP_WEEKS = int(os.environ.get("ES_MACRO_WEEKS", "12"))      # 52 = full year
+REP_WEEKS = int(os.environ.get("ES_MACRO_WEEKS", "52"))      # 52 = full year (8760 h); e.g. 12 = typical weeks
 DEMAND_SCALE = float(os.environ.get("ES_MACRO_DEMAND_SCALE", "1.0"))
 CO2_PRICE = float(os.environ.get("ES_MACRO_CO2_PRICE", "100"))   # €/t
 GAS_PRICE = float(os.environ.get("ES_MACRO_GAS_PRICE", "35"))    # €/MWh_th
@@ -71,7 +79,11 @@ LAND = {"solar": ["lulc_agricultural", "lulc_grassland", "lulc_shrubland", "lulc
 # targets ~80 GW solar and ~28 GW wind by 2030, vs ~21 and ~11 GW installed in 2019.
 BUDGET_GW = {"solar": float(os.environ.get("ES_MACRO_SOLAR_GW", "59")),
              "wind": float(os.environ.get("ES_MACRO_WIND_GW", "17"))}
-SCENARIOS = {"technical": None, "siting": 1.0, "siting_x2": 2.0}
+# scenario → how the new-build limit of each zone × resource class is set (see limit())
+ALL_SCENARIOS = ("technical", "technical_social", "siting_weighted", "siting", "siting_x2")
+SCENARIOS = [s.strip() for s in os.environ.get(
+    "ES_MACRO_SCENARIOS", "technical,technical_social,siting_weighted,siting").split(",") if s.strip()]
+SOCIAL_SHARE = float(os.environ.get("ES_MACRO_SOCIAL_SHARE", "0.10"))   # Tröndle "technical-social": 10 %
 
 # ── 2019 fleet by zone, MW (approximate, Terna regional statistics aggregated) ─────
 EXISTING = {
@@ -83,10 +95,14 @@ EXISTING = {
 HYDRO_CF = 0.24                       # ≈ 47 TWh/yr on 22 GW
 IMPORT_MW, IMPORT_PRICE = 8000, 70.0  # northern interconnectors, €/MWh
 # Inter-zonal links: existing MW (approximate Terna limits), expansion cost €/MW-yr, loss
-LINKS = [("NORD", "CNOR", 4000, 25000, 0.01), ("CNOR", "CSUD", 2800, 25000, 0.01),
-         ("CSUD", "SUD", 5000, 25000, 0.01), ("SUD", "SICI", 1100, 60000, 0.02),
-         ("CSUD", "SARD", 900, 80000, 0.02), ("CNOR", "SARD", 300, 80000, 0.02),
-         ("SICI", "SARD", 0, 80000, 0.02)]
+# Expansion cost: ~1 M€/MW onshore HVDC/AC corridor, ~1.8 M€/MW subsea (Tyrrhenian Link scale),
+# annualised at 7 % over 40 years (≈ 75 / 135 k€/MW-yr). New capacity per link capped at
+# ES_MACRO_LINK_MAX_GW (3 GW by 2030, Terna-development-plan scale); ES_MACRO_LINK_MAX_GW=-1: no cap.
+LINKS = [("NORD", "CNOR", 4000, 75000, 0.01), ("CNOR", "CSUD", 2800, 75000, 0.01),
+         ("CSUD", "SUD", 5000, 75000, 0.01), ("SUD", "SICI", 1100, 135000, 0.02),
+         ("CSUD", "SARD", 900, 135000, 0.02), ("CNOR", "SARD", 300, 135000, 0.02),
+         ("SICI", "SARD", 0, 135000, 0.02)]
+LINK_MAX_NEW = float(os.environ.get("ES_MACRO_LINK_MAX_GW", "3")) * 1000
 # Annualised costs (€/MW-yr or €/MWh-yr; 7 % WACC) — 2030 indicative values
 COST = {"solar": dict(inv=42900, fom=10000, vom=0.0),
         "wind": dict(inv=111500, fom=30000, vom=0.0),
@@ -182,6 +198,8 @@ def cells():
           "wind": raster.read(V / "wind_capacity.tif").band()}                 # GWA CF (0–1)
     p = {"solar": raster.read(config.OUT / "pred_xg_s.tif").band(),
          "wind": raster.read(config.OUT / "pred_xg_w.tif").band()}
+    inz = valid & (zone != "")
+    pcal = {t: calibrate(p[t], inz, config.DERIVED / f"{t}_hull_existing.tif", t) for t in p}
     km2 = (b.grid.res / 1000.0) ** 2
     frames = {}
     for t in ("solar", "wind"):
@@ -189,11 +207,29 @@ def cells():
         elig = np.clip(share, 0, 1) * (np.nan_to_num(slope, nan=90) < SLOPE_MAX[t]) * ~protected * km2
         ok = valid & (zone != "") & np.isfinite(cf[t]) & (elig > 0)
         frames[t] = pd.DataFrame({"zone": zone[ok], "km2": elig[ok], "cf": cf[t][ok],
-                                  "p": np.nan_to_num(p[t][ok], nan=0.0)})
+                                  "p": np.nan_to_num(p[t][ok], nan=0.0), "pcal": pcal[t][ok]})
         f = frames[t]
         print(f"  {t}: eligible {f.km2.sum():,.0f} km² → technical potential "
               f"{f.km2.sum() * DENSITY[t] / 1000:,.0f} GW; mean CF {np.average(f.cf, weights=f.km2):.3f}")
     return frames
+
+
+def calibrate(p, inz, presence_tif, t):
+    """Turn the GBM score (trained with ~1 background point per plant) into a probability that a
+    1 km cell got a plant in 2017–2025: shift the score's log-odds by one constant so that the
+    probabilities over all Italian cells add up to the number of cells that did get one."""
+    pres = np.nan_to_num(raster.read(presence_tif).band()) > 0
+    n = int((pres & inz).sum())
+    q = np.clip(np.nan_to_num(p[inz], nan=0.0), 1e-4, 1 - 1e-4)
+    lo, hi, lp = -30.0, 5.0, np.log(q / (1 - q))
+    for _ in range(100):
+        d = (lo + hi) / 2
+        lo, hi = (d, hi) if (1 / (1 + np.exp(-(lp + d)))).sum() < n else (lo, d)
+    out = np.zeros(p.shape, dtype="float64")
+    out[inz] = 1 / (1 + np.exp(-(lp + d)))
+    print(f"  {t}: calibrated to {n:,} plant cells of {inz.sum():,} (log-odds shift {d:.2f}, "
+          f"mean probability {out[inz].mean():.4f})")
+    return out
 
 
 def classes(f, t):
@@ -206,6 +242,7 @@ def classes(f, t):
             rows.append(dict(zone=z, cls=int(c) + 1, tech_mw=h.km2.sum() * DENSITY[t],
                              cf=np.average(h.cf, weights=h.km2),
                              siting_w=(h.p * h.km2).sum(),
+                             weighted_mw=(h.pcal * h.km2).sum() * DENSITY[t],
                              cf_existing=np.average(h.cf, weights=h.p * h.km2 + 1e-12)))
     df = pd.DataFrame(rows)
     df["siting_share"] = df.siting_w / df.siting_w.sum()
@@ -224,7 +261,19 @@ def vre(id_, zone, avail_header, inv, fom, vom, existing, max_cap, can_expand=Tr
         "existing_capacity": existing}}}
 
 
-def build(scenario, budget_mult, hrs, cl, outdir):
+def limit(scenario, r, t):
+    """New-build limit (MW) of one zone × resource class."""
+    if scenario == "technical":                     # Tröndle-type technical potential
+        return float(r.tech_mw)
+    if scenario == "technical_social":              # × usable share (Tröndle 'technical-social')
+        return float(r.tech_mw) * SOCIAL_SHARE
+    if scenario == "siting_weighted":               # each cell × calibrated probability of a plant
+        return float(r.weighted_mw)
+    mult = {"siting": 1.0, "siting_x2": 2.0}[scenario]   # national budget shared out by score × land
+    return float(r.siting_share) * BUDGET_GW[t] * 1000 * mult
+
+
+def build(scenario, hrs, cl, outdir):
     case = outdir / scenario
     (case / "system").mkdir(parents=True, exist_ok=True)
     (case / "assets").mkdir(exist_ok=True)
@@ -244,10 +293,7 @@ def build(scenario, budget_mult, hrs, cl, outdir):
             for _, r in cz.iterrows():
                 h = f"{z}_{t}_c{r.cls}"
                 avail[h] = np.clip(hrs[(t, z)] * r.cf, 0, 1)
-                if budget_mult is None:
-                    cap = round(float(r.tech_mw), 1)
-                else:
-                    cap = round(float(r.siting_share * BUDGET_GW[t] * 1000 * budget_mult), 1)
+                cap = round(limit(scenario, r, t), 1)
                 vre_inst.append(vre(h, z, h, COST[t]["inv"], COST[t]["fom"], COST[t]["vom"], 0, cap))
     for z in ZONES:
         h = f"{z}_hydro"
@@ -323,9 +369,11 @@ def build(scenario, budget_mult, hrs, cl, outdir):
             "id": f"{a}_to_{b_}",
             "edges": {"transmission_edge": {
                 "can_retire": False,
-                "constraints": {"CapacityConstraint": True},
+                "constraints": {"CapacityConstraint": True} | (
+                    {"MaxCapacityConstraint": True} if LINK_MAX_NEW >= 0 else {}),
                 "start_vertex": f"elec_{a}", "end_vertex": f"elec_{b_}",
-                "loss_fraction": loss, "max_capacity": -1, "can_expand": True,
+                "loss_fraction": loss, "can_expand": True,
+                "max_capacity": ex + LINK_MAX_NEW if LINK_MAX_NEW >= 0 else -1,
                 "existing_capacity": ex, "investment_cost": inv}}}
             for a, b_, ex, inv, loss in LINKS]}}
 
@@ -423,13 +471,26 @@ def run():
     cl = {t: classes(fr[t], t) for t in ("solar", "wind")}
     OUT.mkdir(parents=True, exist_ok=True)
     pd.concat([cl[t].assign(tech=t) for t in cl]).to_csv(OUT / "resource_classes.csv", index=False)
-    meta = dict(year=YEAR, classes=N_CLASSES, rep_weeks=REP_WEEKS, demand_scale=DEMAND_SCALE,
+    meta = dict(run=RUN, scenarios=SCENARIOS, social_share=SOCIAL_SHARE, link_max_new_mw=LINK_MAX_NEW,
+                links=LINKS, year=YEAR, classes=N_CLASSES, rep_weeks=REP_WEEKS, demand_scale=DEMAND_SCALE,
                 co2_price=CO2_PRICE, gas_price=GAS_PRICE, budget_gw=BUDGET_GW,
                 demand_twh=float(sum(hrs[("load", z)].sum() for z in ZONES) / 1e6))
     (OUT / "build_info.json").write_text(json.dumps(meta, indent=1))
     print(f"  demand {meta['demand_twh']:.0f} TWh/yr")
-    for sc, mult in SCENARIOS.items():
-        print(f"  built {build(sc, mult, hrs, cl, OUT).relative_to(config.ROOT)}")
+    bad = [s for s in SCENARIOS if s not in ALL_SCENARIOS]
+    if bad:
+        raise SystemExit(f"ES_MACRO_SCENARIOS: unknown {bad}; choose from {ALL_SCENARIOS}")
+    av = []
+    for t in cl:
+        for sc in SCENARIOS:
+            c = cl[t].assign(mw=[limit(sc, r, t) for _, r in cl[t].iterrows()])
+            av.append(c.groupby("zone").mw.sum().div(1000).rename((t, sc)))
+    av = pd.concat(av, axis=1).T
+    av["Italy"] = av.sum(axis=1)
+    av.round(1).to_csv(OUT / "availability_by_scenario.csv")
+    print("\n  New-build limits by scenario (GW):\n" + av.round(1).to_string())
+    for sc in SCENARIOS:
+        print(f"  built {build(sc, hrs, cl, OUT).relative_to(config.ROOT)}")
 
 
 if __name__ == "__main__":

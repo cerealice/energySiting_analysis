@@ -12,7 +12,8 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from energysiting import config  # noqa: E402
 
-OUT = config.DERIVED / "macro_italy"
+import os
+OUT = config.DERIVED / "macro_italy" / os.environ.get("ES_MACRO_RUN", "v2")
 ZONES = ["NORD", "CNOR", "CSUD", "SUD", "SICI", "SARD"]
 
 
