@@ -1,0 +1,4 @@
+[submodule "external/macro-med"]
+	path = external/macro-med
+	url = git@github.com:witch-team/macro-med.git
+	branch = main
