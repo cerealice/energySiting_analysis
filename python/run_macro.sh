@@ -15,6 +15,7 @@
 #      ES_MACRO_WEEKS   52 = full year (default); fewer = representative weeks
 #      ES_MACRO_SCENARIOS  technical,technical_social,siting_weighted,siting (default; also siting_x2)
 #      ES_MACRO_LINK_MAX_GW  new capacity per inter-zonal link (3; -1 = no cap)
+#      ES_MACRO_SOLVER  highs (default) or gurobi; ES_MACRO_CROSSOVER=on skips the no-crossover attempt
 #      ES_MACRO_CO2_PRICE (€/t, 100)  ES_MACRO_GAS_PRICE (€/MWh_th, 35)
 #      ES_MACRO_SOLAR_GW / ES_MACRO_WIND_GW   new-build budget of the siting cases (59 / 17)
 #      JULIA_MODULE     module providing julia, if the cluster has one (e.g. "julia/1.11")
@@ -104,6 +105,13 @@ prepare() {
     SSL_CERT_FILE="$(python -m certifi)" JULIA_SSL_CA_ROOTS_PATH="$(python -m certifi)" \
         julia --project="$JPROJ" -e 'using Pkg; Pkg.add(["MacroEnergy", "HiGHS"]); Pkg.precompile();
                                        using MacroEnergy; println("MacroEnergy ", pkgversion(MacroEnergy))'
+    if [[ "${ES_MACRO_SOLVER:-highs}" == "gurobi" ]]; then
+        log "Gurobi.jl (the solver library comes with it; the licence must be yours)"
+        SSL_CERT_FILE="$(python -m certifi)" JULIA_SSL_CA_ROOTS_PATH="$(python -m certifi)" \
+            julia --project="$JPROJ" -e 'using Pkg; Pkg.add("Gurobi"); Pkg.precompile();
+                using Gurobi; env = Gurobi.Env(); println("Gurobi licence OK on the login node")' \
+            || { echo "Gurobi licence not found — see python/macro_italy/README.md (Gurobi)" >&2; exit 1; }
+    fi
     log "2/3  Open Power System Data hourly series (124 MB)"
     python python/macro_italy/build_case.py fetch
     log "3/3  Building the cases"
@@ -133,9 +141,11 @@ submit() {
     mkdir -p logs
     if command -v bsub &>/dev/null; then
         ES_ROOT="$ES_ROOT" PY_MODULE="$PY_MODULE" CONDA_ENV="$CONDA_ENV" ENV_DIR="$ENV_DIR" \
-            JULIA_MODULE="$JULIA_MODULE" ES_MACRO_RUN="$ES_MACRO_RUN" bsub < "$ES_ROOT/python/run_macro.sh"
+            JULIA_MODULE="$JULIA_MODULE" ES_MACRO_RUN="$ES_MACRO_RUN" \
+            ES_MACRO_SOLVER="${ES_MACRO_SOLVER:-highs}" ES_MACRO_CROSSOVER="${ES_MACRO_CROSSOVER:-}" \
+            GRB_LICENSE_FILE="${GRB_LICENSE_FILE:-}" bsub < "$ES_ROOT/python/run_macro.sh"
     elif command -v sbatch &>/dev/null; then
-        sbatch --export=ALL,ES_ROOT="$ES_ROOT",PY_MODULE="$PY_MODULE",CONDA_ENV="$CONDA_ENV",ENV_DIR="$ENV_DIR",JULIA_MODULE="$JULIA_MODULE",ES_MACRO_RUN="$ES_MACRO_RUN" \
+        sbatch --export=ALL,ES_ROOT="$ES_ROOT",PY_MODULE="$PY_MODULE",CONDA_ENV="$CONDA_ENV",ENV_DIR="$ENV_DIR",JULIA_MODULE="$JULIA_MODULE",ES_MACRO_RUN="$ES_MACRO_RUN",ES_MACRO_SOLVER="${ES_MACRO_SOLVER:-highs}",ES_MACRO_CROSSOVER="${ES_MACRO_CROSSOVER:-}" \
             "$ES_ROOT/python/run_macro.sh"
     else
         echo "Neither bsub nor sbatch found — use: bash python/run_macro.sh local" >&2; exit 1

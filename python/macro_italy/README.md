@@ -40,3 +40,16 @@ class mean CF.
   (no unit commitment); HiGHS interior point.
 
 These are placeholders for a first number, not a calibrated Italian model.
+
+## Gurobi (optional, faster on full-year cases)
+
+```bash
+module avail gurobi                 # does the cluster have Gurobi / a licence server?
+export GRB_LICENSE_FILE=/path/to/gurobi.lic   # a cluster (token server) or WLS licence
+ES_MACRO_SOLVER=gurobi bash python/run_macro.sh prepare   # installs Gurobi.jl, checks the licence
+ES_MACRO_SOLVER=gurobi bash python/run_macro.sh submit
+```
+
+Gurobi.jl brings the solver library itself; only the licence is needed. A free academic
+*named-user* licence is tied to one machine and will not work on compute nodes; use the
+cluster's licence, or an academic WLS licence (needs internet from the compute node).
