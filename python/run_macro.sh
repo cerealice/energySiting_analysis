@@ -117,13 +117,16 @@ solve_all() {
     export ES_N_JOBS="${LSB_DJOB_NUMPROC:-${SLURM_CPUS_PER_TASK:-$(nproc)}}"
     export JULIA_PKG_OFFLINE=true
     ls "$CASES"/*/system_data.json &>/dev/null || { echo "no cases in $CASES — run prepare" >&2; exit 1; }
+    failed=""
     for d in "$CASES"/*/; do
         case="$(basename "$d")"
         [[ -f "$d/system_data.json" ]] || continue
         log "Solving $case"
-        julia --project="$JPROJ" python/macro_italy/run_case.jl "$CASES/$case"
+        # one failed case must not stop the others
+        julia --project="$JPROJ" python/macro_italy/run_case.jl "$CASES/$case" || { log "FAILED: $case"; failed="$failed $case"; }
     done
-    python python/macro_italy/summarize.py
+    python python/macro_italy/summarize.py || true
+    [[ -z "${failed:-}" ]] || log "Cases that did not solve:$failed (see their <case>/<case>.log)"
 }
 
 submit() {
