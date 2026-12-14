@@ -48,7 +48,8 @@ python_env() {
 branch_of() { git -C "$1" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "?"; }
 
 # These runs need MacroEnergy.jl on `develop`. ES_MM_MACROENERGY_PATH wins; otherwise
-# MACROENERGY_PATH if it is on develop; otherwise its develop worktree <MACROENERGY_PATH>-develop
+# MACROENERGY_PATH if it is on develop; otherwise the worktree of the same repository that has develop
+# checked out (git worktree list), or <MACROENERGY_PATH>-develop
 # (git -C "$MACROENERGY_PATH" worktree add "$MACROENERGY_PATH-develop" develop), so a checkout
 # kept on another branch for other work can stay as it is.
 check_macroenergy() {
@@ -56,7 +57,12 @@ check_macroenergy() {
     if [[ -z "$p" ]]; then
         [[ -n "${MACROENERGY_PATH:-}" ]] || { echo "MACROENERGY_PATH is not set: export it (witch-team MacroEnergy.jl), as macro-med's README says" >&2; exit 1; }
         p="$MACROENERGY_PATH"
-        if [[ "$(branch_of "$p")" != develop && -d "$p-develop" ]]; then p="$p-develop"; fi
+        if [[ "$(branch_of "$p")" != develop ]]; then
+            # any worktree of the same repository that has develop checked out
+            local w; w=$(git -C "$p" worktree list --porcelain 2>/dev/null |
+                awk '/^worktree /{d=substr($0,10)} /^branch refs\/heads\/develop$/{print d; exit}')
+            if [[ -n "$w" ]]; then p="$w"; elif [[ -d "$p-develop" ]]; then p="$p-develop"; fi
+        fi
     fi
     local br; br=$(branch_of "$p")
     if [[ "$br" != develop ]]; then
@@ -67,6 +73,9 @@ check_macroenergy() {
     fi
     export MACROENERGY_PATH="$p"
     log "MacroEnergy.jl: $MACROENERGY_PATH (develop @ $(git -C "$MACROENERGY_PATH" rev-parse --short HEAD))"
+    if [[ -n "$(git -C "$MACROENERGY_PATH" status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
+        log "WARNING: $MACROENERGY_PATH has uncommitted changes; the runs will use them"
+    fi
 }
 
 prepare() {
