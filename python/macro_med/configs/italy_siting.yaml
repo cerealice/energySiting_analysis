@@ -1,0 +1,34 @@
+# macro-med config for the siting runs: Italy at 21 NUTS2 nodes, electricity only, 2030.
+# Merged onto external/macro-med/macro_config_default/macro_config_default.yaml.
+# @ES_ROOT@ is replaced by run_macro_med.sh (prepare) with this repository's absolute path;
+# the filled copy is derived/macro_med/italy_siting.yaml.
+# The siting limits are not set here: run_macro_med.sh builds one case, cuts it to Italy +
+# France and copies it once per scenario, then siting_cap.py writes each scenario's limits.
+
+PyPSAFiles: /work/cmcc/fp01525/prebuilt_pypsa_models/pypsa-macro-eu-italy-nuts0
+MacroInputsDestination: "@ES_ROOT@/derived/macro_med/full"
+NuclearCapacityFactorsDir: "@ES_ROOT@/derived/macro_med/nuclear"   # the shared prebuild folder is read-only
+SpatialResolution: italy
+ModelYears: [2030]
+WeatherYear: 2019            # same year as the six-zone runs; the prebuild also has 1995-96, 2008-10, 2012-13, 2020-23
+
+# Electricity only
+AllSectors: false
+Heating: false
+ElectricVehicles: false
+DataCenters: false
+IndustryDemandGenerator: false
+HeatDemandGenerator: false
+TransportDemandGenerator: false
+
+# Existing fleet: IRENA refined with Terna 2025 per NUTS2 region; hydro from Terna 2025
+ExistingVRESource: irena
+ExistingHydroSource: terna
+
+# Grid: committed Terna PdS 2025 projects inside Italy, TYNDP projects already under way
+TernaProjects: committed
+TYNDPExpansionProjects: real
+
+CO2Cap: false
+CO2Price: 100.0
+VOLL: 3000.0

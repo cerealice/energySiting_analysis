@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# ═════════════════════════════════════════════════════════════════════════════
+#  Siting limits in macro-med: Italy at 21 NUTS2 nodes + France, electricity only, 2030.
+#  See python/macro_med/PLAN.md.
+#
+#      bash python/run_macro_med.sh prepare   # LOGIN node: submodule, pixi, checks, NUTS2 limits, config
+#      bash python/run_macro_med.sh submit    # one build job, then one solve job per scenario
+#      bash python/run_macro_med.sh summary   # table of the finished runs
+#
+#  Scenarios: baseline (macro-med's own potentials, no siting limit), technical,
+#  technical_social, siting_weighted, siting.
+#
+#  One case is built (whole Europe, Italy at NUTS2), cut to Italy + France with macro-med's
+#  cut_case.py (all other borders removed, the Italy–France exchange optimised), and copied
+#  once per scenario; siting_cap.py then writes that scenario's limits.
+#
+#  Environment (optional):
+#      MACROENERGY_PATH  witch-team MacroEnergy.jl checkout on `develop` (required, as for macro-med)
+#      ES_MM_TDR=1       reduce to 8 representative weeks (macro-med's crm_tdr8/reduce.jl) before cutting
+#      ES_MM_KEEP        zones kept by the cut (default "IT*,FR")
+#      ES_MM_CORES / ES_MM_MEM / ES_MM_HOURS   solve job size (default 16 / 100G / 12)
+#      CONDA_ENV / ENV_DIR / PY_MODULE         Python env of the siting pipeline (as in run_all.sh)
+# ═════════════════════════════════════════════════════════════════════════════
+set -eo pipefail
+
+ES_ROOT="${ES_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+export ES_ROOT
+MM="$ES_ROOT/external/macro-med"
+OUT="$ES_ROOT/derived/macro_med"
+CFG="$OUT/italy_siting.yaml"
+LIMITS="$OUT/limits"
+SCENARIOS="${ES_MM_SCENARIOS:-baseline technical technical_social siting_weighted siting}"
+KEEP="${ES_MM_KEEP:-IT*,FR}"
+YEAR=2030
+QUEUE="${ES_MM_QUEUE:-p_macro}"; PROJECT="${ES_MM_PROJECT:-0588}"
+CORES="${ES_MM_CORES:-16}"; MEM="${ES_MM_MEM:-100G}"; HOURS="${ES_MM_HOURS:-12}"
+PY_MODULE="${PY_MODULE:-}"; CONDA_ENV="${CONDA_ENV:-}"; ENV_DIR="${ENV_DIR:-$HOME/venvs/energysiting}"
+
+log() { echo "[$(date +%H:%M:%S)] $*"; }
+
+python_env() {
+    if [[ -n "$PY_MODULE" ]]; then module load "$PY_MODULE"; fi
+    if [[ -n "$CONDA_ENV" ]]; then eval "$(conda shell.bash hook)"; conda activate "$CONDA_ENV"
+    else source "$ENV_DIR/bin/activate"; fi
+}
+
+check_macroenergy() {
+    [[ -n "${MACROENERGY_PATH:-}" ]] || { echo "MACROENERGY_PATH is not set: export it (witch-team MacroEnergy.jl on develop), as macro-med's README says" >&2; exit 1; }
+    local br; br=$(git -C "$MACROENERGY_PATH" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "?")
+    [[ "$br" == "develop" ]] || { echo "MACROENERGY_PATH ($MACROENERGY_PATH) is on '$br', not develop" >&2; exit 1; }
+    log "MacroEnergy.jl: $MACROENERGY_PATH (develop @ $(git -C "$MACROENERGY_PATH" rev-parse --short HEAD))"
+}
+
+prepare() {
+    cd "$ES_ROOT"
+    git submodule update --init external/macro-med
+    log "macro-med @ $(git -C "$MM" rev-parse --short HEAD)"
+    check_macroenergy
+    (cd "$MM" && pixi install)
+    mkdir -p "$OUT/nuclear" logs
+    sed "s|@ES_ROOT@|$ES_ROOT|g" "$ES_ROOT/python/macro_med/configs/italy_siting.yaml" > "$CFG"
+    log "config: $CFG"
+    python_env
+    export PYTHONPATH="$ES_ROOT/python${PYTHONPATH:+:$PYTHONPATH}"
+    python python/macro_med/siting_limits.py
+    log "Ready. Submit with: bash python/run_macro_med.sh submit"
+}
+
+submit() {
+    cd "$ES_ROOT"
+    check_macroenergy
+    [[ -f "$CFG" ]] || { echo "$CFG missing: run prepare first" >&2; exit 1; }
+    for s in $SCENARIOS; do
+        [[ "$s" == baseline || -f "$LIMITS/$s.csv" ]] || { echo "$LIMITS/$s.csv missing: run prepare first" >&2; exit 1; }
+    done
+    mkdir -p logs
+    local full="$OUT/full" red="$OUT/full" cut="$OUT/itfr"
+    local reduce=""
+    if [[ -n "${ES_MM_TDR:-}" ]]; then
+        red="$OUT/full-tdr8"
+        reduce="rm -rf '$red'; julia scripts_for_cluster_runs/crm_tdr8/reduce.jl '$full' '$red'"
+    fi
+    local cases=""
+    for s in $SCENARIOS; do
+        cases+="rm -rf '$OUT/cases/$s'; mkdir -p '$OUT/cases'; cp -r '$cut' '$OUT/cases/$s'"$'\n'
+        [[ "$s" == baseline ]] || cases+="pixi run python '$ES_ROOT/python/macro_med/siting_cap.py' '$OUT/cases/$s' '$LIMITS/$s.csv' --year $YEAR"$'\n'
+    done
+    local prep_out
+    prep_out=$(bsub -J mm-siting-build -q "$QUEUE" -P "$PROJECT" -n 2 -W 6:00 -R "span[hosts=1] rusage[mem=32G]" \
+        -o "logs/mm_build.%J.out" -e "logs/mm_build.%J.err" <<PREP
+set -eu
+cd "$MM"
+export MACROENERGY_PATH="$MACROENERGY_PATH"
+module load gurobi julia/1.12.4
+export JULIA_PKG_USE_CLI_GIT=true
+pixi run python build_model.py "$CFG"
+$reduce
+[ -f "$red/run.jl" ] || cp scripts_for_cluster_runs/run.jl "$red/run.jl"
+rm -rf "$cut"
+pixi run python scripts_for_cluster_runs/cut_case.py "$red" "$cut" --keep "$KEEP" --year $YEAR
+[ -f "$cut/run.jl" ] || cp scripts_for_cluster_runs/run.jl "$cut/run.jl"
+$cases
+PREP
+    )
+    echo "$prep_out"
+    local prep_id; prep_id=$(echo "$prep_out" | sed -n 's/.*<\([0-9]*\)>.*/\1/p')
+    for s in $SCENARIOS; do
+        bsub -J "mm-siting-$s" -q "$QUEUE" -P "$PROJECT" -app macro -n "$CORES" -W "$HOURS:00" \
+            -R "span[hosts=1] rusage[mem=$MEM]" -w "done($prep_id)" \
+            -o "logs/mm_$s.%J.out" -e "logs/mm_$s.%J.err" <<SOLVE
+set -eu
+cd "$OUT/cases/$s"
+export MACROENERGY_PATH="$MACROENERGY_PATH"
+export OMP_NUM_THREADS=\${LSB_DJOB_NUMPROC:-$CORES}
+export OPENBLAS_NUM_THREADS=1
+export JULIA_PKG_USE_CLI_GIT=true
+module load gurobi julia/1.12.4
+julia run.jl
+SOLVE
+    done
+    log "Watch: bjobs -w | grep mm-siting    Logs: logs/mm_*.out"
+}
+
+case "${1:-}" in
+    prepare) prepare ;;
+    submit)  submit ;;
+    summary) cd "$MM" && pixi run python "$ES_ROOT/python/macro_med/summarize.py" "$OUT/cases" ;;
+    *) sed -n 2,26p "$0"; exit 1 ;;
+esac

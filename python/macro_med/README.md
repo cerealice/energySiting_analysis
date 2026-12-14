@@ -1,13 +1,23 @@
 # Siting limits in macro-med
 
 macro-med (witch-team/macro-med) is included as a git submodule in `external/macro-med`,
-pinned to a commit of its `main` branch. It builds MacroEnergy.jl cases from a PyPSA-Eur
+pinned to a commit of its `capacity-reserve-margin` branch (`main` plus `cut_case.py`). It builds MacroEnergy.jl cases from a PyPSA-Eur
 prebuild and, with `SpatialResolution: "italy"`, models Italy as 21 NUTS2 nodes and the
 rest of Europe one node per country, so imports come out of the optimisation.
 
 The plan is to replace macro-med's new-build limits for Italian utility solar and onshore
 wind with the four rules from `python/macro_italy` (technical, technical_social,
 siting_weighted, siting), aggregated to NUTS2 × resource class.
+
+## Running
+
+```bash
+bash python/run_macro_med.sh prepare   # login node
+bash python/run_macro_med.sh submit
+bash python/run_macro_med.sh summary
+```
+
+See PLAN.md for what each step does and the choices behind it.
 
 ## Getting the submodule (cluster)
 

@@ -185,8 +185,10 @@ def cells():
     valid = np.isfinite(b.band())
     idx = raster.nuts2_index()
     zone = np.full(idx.shape, "", dtype=object)
+    nuts2 = np.full(idx.shape, "", dtype=object)
     for k, rid in enumerate(config.NUTS2_IDS):
         zone[idx == k] = ZONE_OF[rid]
+        nuts2[idx == k] = rid
     V = config.VAR_PATH
     slope = raster.read(V / "slope.tif").band()
     shp = (config.RAW / "eea_v_3035_100_k_natura2000_p_2024_v01_r00" / "SHP"
@@ -206,7 +208,7 @@ def cells():
         share = sum(np.nan_to_num(raster.read(V / f"{l}.tif").band()) for l in LAND[t])
         elig = np.clip(share, 0, 1) * (np.nan_to_num(slope, nan=90) < SLOPE_MAX[t]) * ~protected * km2
         ok = valid & (zone != "") & np.isfinite(cf[t]) & (elig > 0)
-        frames[t] = pd.DataFrame({"zone": zone[ok], "km2": elig[ok], "cf": cf[t][ok],
+        frames[t] = pd.DataFrame({"zone": zone[ok], "nuts2": nuts2[ok], "km2": elig[ok], "cf": cf[t][ok],
                                   "p": np.nan_to_num(p[t][ok], nan=0.0), "pcal": pcal[t][ok]})
         f = frames[t]
         print(f"  {t}: eligible {f.km2.sum():,.0f} km² → technical potential "

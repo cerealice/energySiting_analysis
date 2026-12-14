@@ -5,7 +5,7 @@ technical_social, siting_weighted, siting) in macro-med, with Italy at its 21 NU
 regions and the rest of Europe one node per country. Imports then come from the
 optimisation instead of a fixed 8 GW link.
 
-Everything below was read from macro-med `main` at the pinned commit (53679ef).
+Read from macro-med `main` (53679ef); the submodule is now pinned to `capacity-reserve-margin` (d37ee5a), which is `main` plus `cut_case.py`.
 
 ## What macro-med already does
 
@@ -103,16 +103,33 @@ potential, which is what macro-med users get today.
 Size: about 55 electricity nodes × 8,760 h. If a full year is too slow, use macro-med's
 time-domain reduction (`prepare_tdr.py`, 8 to 12 weeks) or its Benders option.
 
-## Decisions before building
+## Decisions (14 December 2026)
 
-1. **Budget for `siting`.** macro-med's existing fleet is Terna 2025, not 2019, so the
-   budget should be PNIEC 2030 minus the 2025 fleet, and only the utility-scale share of
-   solar, since rooftop stays separate.
-2. **Weather year.** Which `yr<YYYY>/` folders the Italy prebuild has (`ls` on the
-   cluster). The e2-mip templates use 2009.
-3. **Imports.** macro-med's island-case notes measure 91 TWh net imports into Italy in
-   one 2030 run, against 47 TWh observed in 2025. If that holds here, imports may soak up
-   part of the siting effect, so the summary should report them per scenario.
+1. **Existing fleet: Terna 2025.** `ExistingVRESource: irena` with Terna 2025 per region
+   (13.5 GW onshore wind, 43.7 GW solar at 31/12/2025), `ExistingHydroSource: terna`.
+2. **Budget for `siting`: Terna–Snam DDS 2026 "Best Estimate" 2030.** Utility-scale solar
+   24.5 → 54.1 GW (+29.6 GW); onshore wind 13.5 → about 20 GW (+6.5 GW). Rooftop solar
+   (19 → 28.2 GW) is not limited. DDS 2024 "PNIEC Policy" (+65 GW of renewables over 2023)
+   is the obvious alternative: `ES_MM_SOLAR_GW` / `ES_MM_WIND_GW`.
+3. **Weather year 2019**, the year of the six-zone runs. The prebuild also has 1995, 1996,
+   2008–2010, 2012, 2013 and 2020–2023 for later.
+4. **Imports: France only, optimised.** After the build, macro-med's `cut_case.py` (branch
+   `capacity-reserve-margin`) keeps `IT*,FR` and removes every other zone and border, so
+   Italy trades only with France and that exchange is part of the optimisation. The
+   submodule is pinned to that branch (d37ee5a) for this script.
+
+## What was built
+
+| File | Does |
+|---|---|
+| `python/macro_med/siting_limits.py` | NUTS2 limits for the four rules → `derived/macro_med/limits/*.csv` |
+| `python/macro_med/siting_cap.py` | writes a limits file into a built case (tags + grouped `MaxNewCapacityConstraint`), no change to macro-med itself |
+| `python/macro_med/configs/italy_siting.yaml` | electricity-only Italy 2030 config |
+| `python/run_macro_med.sh` | `prepare` (login node), `submit` (build job → cut → 5 cases → 5 solve jobs), `summary` |
+| `python/macro_med/summarize.py` | cost, Italian new capacity by technology and region, new Italy–France capacity |
+
+The limit is applied as a case-to-case step, like `cut_case.py`, so macro-med needs no
+patch. If it works, the same logic can become a macro-med option in a pull request.
 
 ## Later: weather uncertainty
 
