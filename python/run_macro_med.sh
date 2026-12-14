@@ -15,7 +15,8 @@
 #  once per scenario; siting_cap.py then writes that scenario's limits.
 #
 #  Environment (optional):
-#      MACROENERGY_PATH  witch-team MacroEnergy.jl checkout on `develop` (required, as for macro-med)
+#      MACROENERGY_PATH  witch-team MacroEnergy.jl checkout (required, as for macro-med). If it is not on
+#                        `develop`, its worktree <MACROENERGY_PATH>-develop is used; ES_MM_MACROENERGY_PATH overrides
 #      ES_MM_TDR=1       reduce to 8 representative weeks (macro-med's crm_tdr8/reduce.jl) before cutting
 #      ES_MM_KEEP        zones kept by the cut (default "IT*,FR")
 #      ES_MM_CORES / ES_MM_MEM / ES_MM_HOURS   solve job size (default 16 / 100G / 12)
@@ -44,10 +45,27 @@ python_env() {
     else source "$ENV_DIR/bin/activate"; fi
 }
 
+branch_of() { git -C "$1" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "?"; }
+
+# These runs need MacroEnergy.jl on `develop`. ES_MM_MACROENERGY_PATH wins; otherwise
+# MACROENERGY_PATH if it is on develop; otherwise its develop worktree <MACROENERGY_PATH>-develop
+# (git -C "$MACROENERGY_PATH" worktree add "$MACROENERGY_PATH-develop" develop), so a checkout
+# kept on another branch for other work can stay as it is.
 check_macroenergy() {
-    [[ -n "${MACROENERGY_PATH:-}" ]] || { echo "MACROENERGY_PATH is not set: export it (witch-team MacroEnergy.jl on develop), as macro-med's README says" >&2; exit 1; }
-    local br; br=$(git -C "$MACROENERGY_PATH" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "?")
-    [[ "$br" == "develop" ]] || { echo "MACROENERGY_PATH ($MACROENERGY_PATH) is on '$br', not develop" >&2; exit 1; }
+    local p="${ES_MM_MACROENERGY_PATH:-}"
+    if [[ -z "$p" ]]; then
+        [[ -n "${MACROENERGY_PATH:-}" ]] || { echo "MACROENERGY_PATH is not set: export it (witch-team MacroEnergy.jl), as macro-med's README says" >&2; exit 1; }
+        p="$MACROENERGY_PATH"
+        if [[ "$(branch_of "$p")" != develop && -d "$p-develop" ]]; then p="$p-develop"; fi
+    fi
+    local br; br=$(branch_of "$p")
+    if [[ "$br" != develop ]]; then
+        echo "MacroEnergy.jl at $p is on '$br', not develop. Make a develop worktree beside it:" >&2
+        echo "    git -C $p fetch && git -C $p worktree add $p-develop develop" >&2
+        echo "or set ES_MM_MACROENERGY_PATH to a develop checkout." >&2
+        exit 1
+    fi
+    export MACROENERGY_PATH="$p"
     log "MacroEnergy.jl: $MACROENERGY_PATH (develop @ $(git -C "$MACROENERGY_PATH" rev-parse --short HEAD))"
 }
 
