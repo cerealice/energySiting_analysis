@@ -44,8 +44,8 @@ These are placeholders for a first number, not a calibrated Italian model.
 ## Solver: Gurobi by default, HiGHS as fallback
 
 ```bash
-module avail gurobi                 # does the cluster have Gurobi / a licence server?
-export GRB_LICENSE_FILE=/path/to/gurobi.lic   # a cluster (token server) or WLS licence
+# run_macro.sh loads the cluster module itself (GUROBI_MODULE, default "gurobi") and links
+# Gurobi.jl to that installation, so library and licence versions match.
 bash python/run_macro.sh prepare   # installs Gurobi.jl, checks the licence
 bash python/run_macro.sh submit
 # without a licence: ES_MACRO_SOLVER=highs ES_MACRO_CROSSOVER=on bash python/run_macro.sh submit

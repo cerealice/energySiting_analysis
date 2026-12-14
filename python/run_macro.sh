@@ -45,6 +45,7 @@ PY_MODULE="${PY_MODULE:-}"
 CONDA_ENV="${CONDA_ENV:-}"
 ENV_DIR="${ENV_DIR:-$HOME/venvs/energysiting}"
 JULIA_MODULE="${JULIA_MODULE:-}"
+GUROBI_MODULE="${GUROBI_MODULE:-gurobi}"   # the cluster module (your ~/.bashrc loads it; batch jobs do not read ~/.bashrc)
 
 if [[ -n "${LSB_JOBID:-}" || -n "${SLURM_JOB_ID:-}" ]]; then
     IN_JOB=1
@@ -83,6 +84,18 @@ find_julia() {
     command -v julia &>/dev/null
 }
 
+load_gurobi() {
+    [[ "${ES_MACRO_SOLVER:-gurobi}" == "gurobi" ]] || return 0
+    type module &>/dev/null || source /etc/profile.d/modules.sh 2>/dev/null || true
+    module load "$GUROBI_MODULE" 2>/dev/null || log "WARNING: could not load module $GUROBI_MODULE"
+    if [[ -n "${GUROBI_HOME:-}" ]]; then
+        # use the cluster's Gurobi library, whose version matches the cluster licence,
+        # instead of the one Gurobi.jl would download
+        export GUROBI_JL_USE_GUROBI_JLL=false
+        log "Gurobi from $GUROBI_HOME"
+    fi
+}
+
 install_julia() {
     # 1) juliaup (official installer); 2) jill via pip (uses Python's certificates)
     log "Installing Julia (juliaup)"
@@ -106,9 +119,10 @@ prepare() {
         julia --project="$JPROJ" -e 'using Pkg; Pkg.add(["MacroEnergy", "HiGHS"]); Pkg.precompile();
                                        using MacroEnergy; println("MacroEnergy ", pkgversion(MacroEnergy))'
     if [[ "${ES_MACRO_SOLVER:-gurobi}" == "gurobi" ]]; then
-        log "Gurobi.jl (the solver library comes with it; the licence must be yours)"
+        load_gurobi
+        log "Gurobi.jl"
         SSL_CERT_FILE="$(python -m certifi)" JULIA_SSL_CA_ROOTS_PATH="$(python -m certifi)" \
-            julia --project="$JPROJ" -e 'using Pkg; Pkg.add("Gurobi"); Pkg.precompile();
+            julia --project="$JPROJ" -e 'using Pkg; Pkg.add("Gurobi"); Pkg.build("Gurobi"); Pkg.precompile();
                 using Gurobi; env = Gurobi.Env(); println("Gurobi licence OK on the login node")' \
             || { echo "Gurobi licence not found — see python/macro_italy/README.md (Gurobi), or use HiGHS: ES_MACRO_SOLVER=highs bash python/run_macro.sh prepare" >&2; exit 1; }
     fi
@@ -124,6 +138,7 @@ solve_all() {
     find_julia || { echo "julia not found — run prepare on the login node first" >&2; exit 1; }
     export ES_N_JOBS="${LSB_DJOB_NUMPROC:-${SLURM_CPUS_PER_TASK:-$(nproc)}}"
     export JULIA_PKG_OFFLINE=true
+    load_gurobi
     ls "$CASES"/*/system_data.json &>/dev/null || { echo "no cases in $CASES — run prepare" >&2; exit 1; }
     failed=""
     for d in "$CASES"/*/; do
