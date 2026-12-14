@@ -45,7 +45,8 @@ PY_MODULE="${PY_MODULE:-}"
 CONDA_ENV="${CONDA_ENV:-}"
 ENV_DIR="${ENV_DIR:-$HOME/venvs/energysiting}"
 JULIA_MODULE="${JULIA_MODULE:-}"
-GUROBI_MODULE="${GUROBI_MODULE:-gurobi}"   # the cluster module (your ~/.bashrc loads it; batch jobs do not read ~/.bashrc)
+GUROBI_MODULE="${GUROBI_MODULE:-gurobi}"
+GUROBI_JLL_VERSION="${GUROBI_JLL_VERSION:-12.0.3}"   # Gurobi library version; must match the cluster licence (12.x)   # the cluster module (your ~/.bashrc loads it; batch jobs do not read ~/.bashrc)
 
 if [[ -n "${LSB_JOBID:-}" || -n "${SLURM_JOB_ID:-}" ]]; then
     IN_JOB=1
@@ -87,13 +88,10 @@ find_julia() {
 load_gurobi() {
     [[ "${ES_MACRO_SOLVER:-gurobi}" == "gurobi" ]] || return 0
     type module &>/dev/null || source /etc/profile.d/modules.sh 2>/dev/null || true
+    # the module sets GRB_LICENSE_FILE (as in macro-med's jobscripts); the solver library itself is
+    # Gurobi_jll, pinned to the cluster's major version in prepare
     module load "$GUROBI_MODULE" 2>/dev/null || log "WARNING: could not load module $GUROBI_MODULE"
-    if [[ -n "${GUROBI_HOME:-}" ]]; then
-        # use the cluster's Gurobi library, whose version matches the cluster licence,
-        # instead of the one Gurobi.jl would download
-        export GUROBI_JL_USE_GUROBI_JLL=false
-        log "Gurobi from $GUROBI_HOME"
-    fi
+    log "Gurobi licence: ${GRB_LICENSE_FILE:-not set by the module}"
 }
 
 install_julia() {
@@ -120,11 +118,12 @@ prepare() {
                                        using MacroEnergy; println("MacroEnergy ", pkgversion(MacroEnergy))'
     if [[ "${ES_MACRO_SOLVER:-gurobi}" == "gurobi" ]]; then
         load_gurobi
-        log "Gurobi.jl"
+        log "Gurobi.jl + Gurobi_jll $GUROBI_JLL_VERSION (as macro-med does on Cassandra)"
+        # No licence check here: the cluster licence may serve only the compute nodes.
+        # The job checks it and falls back to HiGHS if it is not there.
         SSL_CERT_FILE="$(python -m certifi)" JULIA_SSL_CA_ROOTS_PATH="$(python -m certifi)" \
-            julia --project="$JPROJ" -e 'using Pkg; Pkg.add("Gurobi"); Pkg.build("Gurobi"); Pkg.precompile();
-                using Gurobi; env = Gurobi.Env(); println("Gurobi licence OK on the login node")' \
-            || { echo "Gurobi licence not found — see python/macro_italy/README.md (Gurobi), or use HiGHS: ES_MACRO_SOLVER=highs bash python/run_macro.sh prepare" >&2; exit 1; }
+            julia --project="$JPROJ" -e "using Pkg; Pkg.add(\"Gurobi\");
+                Pkg.add(PackageSpec(name=\"Gurobi_jll\", version=\"$GUROBI_JLL_VERSION\")); Pkg.precompile()"
     fi
     log "2/3  Open Power System Data hourly series (124 MB)"
     python python/macro_italy/build_case.py fetch

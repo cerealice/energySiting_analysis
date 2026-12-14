@@ -44,8 +44,9 @@ These are placeholders for a first number, not a calibrated Italian model.
 ## Solver: Gurobi by default, HiGHS as fallback
 
 ```bash
-# run_macro.sh loads the cluster module itself (GUROBI_MODULE, default "gurobi") and links
-# Gurobi.jl to that installation, so library and licence versions match.
+# As in macro-med: run_macro.sh installs Gurobi.jl with Gurobi_jll pinned to 12.0.3 (the
+# cluster's licence is for Gurobi 12) and loads `module load gurobi` in the job, which sets
+# GRB_LICENSE_FILE. The licence is only checked inside the job (it may not serve login nodes).
 bash python/run_macro.sh prepare   # installs Gurobi.jl, checks the licence
 bash python/run_macro.sh submit
 # without a licence: ES_MACRO_SOLVER=highs ES_MACRO_CROSSOVER=on bash python/run_macro.sh submit
