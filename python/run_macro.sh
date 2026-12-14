@@ -45,8 +45,8 @@ PY_MODULE="${PY_MODULE:-}"
 CONDA_ENV="${CONDA_ENV:-}"
 ENV_DIR="${ENV_DIR:-$HOME/venvs/energysiting}"
 JULIA_MODULE="${JULIA_MODULE:-}"
-GUROBI_MODULE="${GUROBI_MODULE:-gurobi}"
-GUROBI_JLL_VERSION="${GUROBI_JLL_VERSION:-12.0.3}"   # Gurobi library version; must match the cluster licence (12.x)   # the cluster module (your ~/.bashrc loads it; batch jobs do not read ~/.bashrc)
+GUROBI_MODULE="${GUROBI_MODULE:-gurobi}"            # the cluster module (your ~/.bashrc loads it; batch jobs do not read ~/.bashrc)
+GUROBI_JLL_VERSION="${GUROBI_JLL_VERSION:-12.0.3}"   # Gurobi library version; must match the cluster licence (12.x)
 
 if [[ -n "${LSB_JOBID:-}" || -n "${SLURM_JOB_ID:-}" ]]; then
     IN_JOB=1
@@ -121,9 +121,9 @@ prepare() {
         log "Gurobi.jl + Gurobi_jll $GUROBI_JLL_VERSION (as macro-med does on Cassandra)"
         # No licence check here: the cluster licence may serve only the compute nodes.
         # The job checks it and falls back to HiGHS if it is not there.
-        SSL_CERT_FILE="$(python -m certifi)" JULIA_SSL_CA_ROOTS_PATH="$(python -m certifi)" \
+        GUROBI_JL_USE_GUROBI_JLL=true SSL_CERT_FILE="$(python -m certifi)" JULIA_SSL_CA_ROOTS_PATH="$(python -m certifi)" \
             julia --project="$JPROJ" -e "using Pkg; Pkg.add(\"Gurobi\");
-                Pkg.add(PackageSpec(name=\"Gurobi_jll\", version=\"$GUROBI_JLL_VERSION\")); Pkg.precompile()"
+                Pkg.add(PackageSpec(name=\"Gurobi_jll\", version=\"$GUROBI_JLL_VERSION\")); Pkg.build(\"Gurobi\"); Pkg.precompile()"
     fi
     log "2/3  Open Power System Data hourly series (124 MB)"
     python python/macro_italy/build_case.py fetch
