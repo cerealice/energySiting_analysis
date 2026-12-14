@@ -1,7 +1,8 @@
 # Solve one MACRO case:  julia --project=python/macro_italy/julia run_case.jl <case_dir>
 #
-# Solver: ES_MACRO_SOLVER=highs (default) or gurobi (needs a Gurobi licence reachable from the
-# compute node: a cluster/floating licence via GRB_LICENSE_FILE, or a WLS licence with internet).
+# Solver: ES_MACRO_SOLVER=gurobi (default; needs a Gurobi licence reachable from the compute node:
+# a cluster/floating licence via GRB_LICENSE_FILE, or a WLS licence with internet) or highs.
+# If Gurobi cannot load or finds no licence, the case falls back to HiGHS with a warning.
 #
 # Full-year cases are large LPs: an interior-point (barrier) method can stop just short of the
 # optimum. Attempt 1 is barrier without crossover (fast); if it does not end optimal, attempt 2
@@ -9,11 +10,16 @@
 # ES_MACRO_CROSSOVER=on skips attempt 1.
 using MacroEnergy
 
-const SOLVER = lowercase(get(ENV, "ES_MACRO_SOLVER", "highs"))
+using HiGHS
+SOLVER = lowercase(get(ENV, "ES_MACRO_SOLVER", "gurobi"))
 if SOLVER == "gurobi"
-    @eval using Gurobi
-else
-    @eval using HiGHS
+    try
+        @eval using Gurobi
+        Base.invokelatest(() -> Gurobi.Env())          # fails here without a licence
+    catch e
+        @warn "Gurobi unavailable ($(sprint(showerror, e))) — falling back to HiGHS"
+        global SOLVER = "highs"
+    end
 end
 
 case = abspath(ARGS[1])
@@ -26,7 +32,7 @@ function attempt(crossover::Bool)
         attrs = ("Method" => 2, "Crossover" => crossover ? -1 : 0, "BarConvTol" => min(tol, 1e-6),
                  "Threads" => threads)
     else
-        opt = Base.invokelatest(() -> HiGHS.Optimizer)
+        opt = HiGHS.Optimizer
         attrs = ("solver" => "ipm", "run_crossover" => crossover ? "on" : "off",
                  "ipm_optimality_tolerance" => tol, "primal_feasibility_tolerance" => 1e-6,
                  "dual_feasibility_tolerance" => 1e-6, "threads" => threads)

@@ -41,15 +41,17 @@ class mean CF.
 
 These are placeholders for a first number, not a calibrated Italian model.
 
-## Gurobi (optional, faster on full-year cases)
+## Solver: Gurobi by default, HiGHS as fallback
 
 ```bash
 module avail gurobi                 # does the cluster have Gurobi / a licence server?
 export GRB_LICENSE_FILE=/path/to/gurobi.lic   # a cluster (token server) or WLS licence
-ES_MACRO_SOLVER=gurobi bash python/run_macro.sh prepare   # installs Gurobi.jl, checks the licence
-ES_MACRO_SOLVER=gurobi bash python/run_macro.sh submit
+bash python/run_macro.sh prepare   # installs Gurobi.jl, checks the licence
+bash python/run_macro.sh submit
+# without a licence: ES_MACRO_SOLVER=highs ES_MACRO_CROSSOVER=on bash python/run_macro.sh submit
 ```
 
-Gurobi.jl brings the solver library itself; only the licence is needed. A free academic
+Gurobi.jl brings the solver library itself; only the licence is needed. If the job's compute
+node cannot get a licence, each case falls back to HiGHS with a warning in its log. A free academic
 *named-user* licence is tied to one machine and will not work on compute nodes; use the
 cluster's licence, or an academic WLS licence (needs internet from the compute node).
