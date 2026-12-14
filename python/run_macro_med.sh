@@ -17,6 +17,7 @@
 #  Environment (optional):
 #      MACROENERGY_PATH  witch-team MacroEnergy.jl checkout (required, as for macro-med). If it is not on
 #                        `develop`, its worktree <MACROENERGY_PATH>-develop is used; ES_MM_MACROENERGY_PATH overrides
+#      ES_MM_SKIP_BUILD=1  cases already built: install Julia packages once, then solve (no rebuild)
 #      ES_MM_TDR=1       reduce to 8 representative weeks (macro-med's crm_tdr8/reduce.jl) before cutting
 #      ES_MM_KEEP        zones kept by the cut (default "IT*,FR")
 #      ES_MM_CORES / ES_MM_MEM / ES_MM_HOURS   solve job size (default 16 / 100G / 12)
@@ -113,6 +114,19 @@ submit() {
         [[ "$s" == baseline ]] || cases+="pixi run python '$ES_ROOT/python/macro_med/siting_cap.py' '$OUT/cases/$s' '$LIMITS/$s.csv' --year $YEAR"$'\n'
     done
     local prep_out
+    if [[ -n "${ES_MM_SKIP_BUILD:-}" ]]; then
+        # cases already built: only install the Julia packages once, then solve
+        for s in $SCENARIOS; do [[ -f "$OUT/cases/$s/run.jl" ]] || { echo "$OUT/cases/$s not built: submit without ES_MM_SKIP_BUILD" >&2; exit 1; }; done
+        prep_out=$(bsub -J mm-siting-warmup -q "$QUEUE" -P "$PROJECT" -n 2 -W 2:00 -R "span[hosts=1] rusage[mem=16G]" \
+            -o "logs/mm_warmup.%J.out" -e "logs/mm_warmup.%J.err" <<WARM
+set -eu
+export MACROENERGY_PATH="$MACROENERGY_PATH"
+module load gurobi julia/1.12.4
+export JULIA_PKG_USE_CLI_GIT=true
+julia "$ES_ROOT/python/macro_med/warmup.jl" "$OUT/julia_warmup"
+WARM
+        )
+    else
     prep_out=$(bsub -J mm-siting-build -q "$QUEUE" -P "$PROJECT" -n 2 -W 6:00 -R "span[hosts=1] rusage[mem=32G]" \
         -o "logs/mm_build.%J.out" -e "logs/mm_build.%J.err" <<PREP
 set -eu
@@ -127,8 +141,10 @@ rm -rf "$cut"
 pixi run python scripts_for_cluster_runs/cut_case.py "$red" "$cut" --keep "$KEEP" --year $YEAR
 [ -f "$cut/run.jl" ] || cp scripts_for_cluster_runs/run.jl "$cut/run.jl"
 $cases
+julia "$ES_ROOT/python/macro_med/warmup.jl" "$OUT/julia_warmup"
 PREP
     )
+    fi
     echo "$prep_out"
     local prep_id; prep_id=$(echo "$prep_out" | sed -n 's/.*<\([0-9]*\)>.*/\1/p')
     for s in $SCENARIOS; do
@@ -141,6 +157,7 @@ export MACROENERGY_PATH="$MACROENERGY_PATH"
 export OMP_NUM_THREADS=\${LSB_DJOB_NUMPROC:-$CORES}
 export OPENBLAS_NUM_THREADS=1
 export JULIA_PKG_USE_CLI_GIT=true
+export JULIA_PKG_OFFLINE=true        # packages were installed once by the build/warm-up job
 module load gurobi julia/1.12.4
 julia run.jl
 SOLVE
