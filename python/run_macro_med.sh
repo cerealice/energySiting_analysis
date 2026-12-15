@@ -102,6 +102,11 @@ submit() {
         [[ "$s" == baseline || -f "$LIMITS/$s.csv" ]] || { echo "$LIMITS/$s.csv missing: run prepare first" >&2; exit 1; }
     done
     mkdir -p logs
+    if command -v bjobs &>/dev/null && bjobs -w 2>/dev/null | grep -q "mm-siting"; then
+        echo "Siting jobs from an earlier submit are still queued or running (bjobs -w | grep mm-siting)." >&2
+        echo "Stop them first: bkill -J 'mm-siting*' 0" >&2
+        exit 1
+    fi
     local full="$OUT/full" red="$OUT/full" cut="$OUT/itfr"
     local reduce=""
     if [[ -n "${ES_MM_TDR:-}" ]]; then
@@ -158,6 +163,9 @@ export OMP_NUM_THREADS=\${LSB_DJOB_NUMPROC:-$CORES}
 export OPENBLAS_NUM_THREADS=1
 export JULIA_PKG_USE_CLI_GIT=true
 export JULIA_PKG_OFFLINE=true        # packages were installed once by the build/warm-up job
+# Each solve writes into its own depot, first in the path; ~/.julia (where the warm-up installed and
+# precompiled everything) is read from but never written to, so parallel solves cannot collide there.
+export JULIA_DEPOT_PATH="$OUT/cases/$s/.julia_depot:\$HOME/.julia:"
 module load gurobi julia/1.12.4
 julia run.jl
 SOLVE
