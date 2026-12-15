@@ -9,6 +9,8 @@
 #
 #     julia python/macro_med/warmup.jl <project folder>
 using Pkg
+# no automatic precompile on add: compile once below, after any damaged folders are repaired
+ENV["JULIA_PKG_PRECOMPILE_AUTO"] = "0"
 proj = length(ARGS) >= 1 ? ARGS[1] : joinpath(pwd(), "julia_warmup")
 mkpath(proj)
 Pkg.activate(proj)
