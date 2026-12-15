@@ -17,6 +17,7 @@
 #  Environment (optional):
 #      MACROENERGY_PATH  witch-team MacroEnergy.jl checkout (required, as for macro-med). If it is not on
 #                        `develop`, its worktree <MACROENERGY_PATH>-develop is used; ES_MM_MACROENERGY_PATH overrides
+#      ES_MM_DEPOT       Julia depot for all jobs (default /work/cmcc/$USER/julia_depot)
 #      ES_MM_SKIP_BUILD=1  cases already built: install Julia packages once, then solve (no rebuild)
 #      ES_MM_TDR=1       reduce to 8 representative weeks (macro-med's crm_tdr8/reduce.jl) before cutting
 #      ES_MM_KEEP        zones kept by the cut (default "IT*,FR")
@@ -36,6 +37,8 @@ KEEP="${ES_MM_KEEP:-IT*,FR}"
 YEAR=2030
 QUEUE="${ES_MM_QUEUE:-p_macro}"; PROJECT="${ES_MM_PROJECT:-0588}"
 CORES="${ES_MM_CORES:-16}"; MEM="${ES_MM_MEM:-100G}"; HOURS="${ES_MM_HOURS:-12}"
+# Julia depot for every job (build, warm-up, solves); not the shared ~/.julia, which concurrent installs corrupted
+DEPOT="${ES_MM_DEPOT:-/work/cmcc/$USER/julia_depot}"
 PY_MODULE="${PY_MODULE:-}"; CONDA_ENV="${CONDA_ENV:-}"; ENV_DIR="${ENV_DIR:-$HOME/venvs/energysiting}"
 
 log() { echo "[$(date +%H:%M:%S)] $*"; }
@@ -53,6 +56,11 @@ branch_of() { git -C "$1" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "?"; }
 # checked out (git worktree list), or <MACROENERGY_PATH>-develop
 # (git -C "$MACROENERGY_PATH" worktree add "$MACROENERGY_PATH-develop" develop), so a checkout
 # kept on another branch for other work can stay as it is.
+check_depot() {
+    mkdir -p "$DEPOT"
+    log "Julia depot: $DEPOT"
+}
+
 check_macroenergy() {
     local p="${ES_MM_MACROENERGY_PATH:-}"
     if [[ -z "$p" ]]; then
@@ -97,6 +105,7 @@ prepare() {
 submit() {
     cd "$ES_ROOT"
     check_macroenergy
+    check_depot
     [[ -f "$CFG" ]] || { echo "$CFG missing: run prepare first" >&2; exit 1; }
     for s in $SCENARIOS; do
         [[ "$s" == baseline || -f "$LIMITS/$s.csv" ]] || { echo "$LIMITS/$s.csv missing: run prepare first" >&2; exit 1; }
@@ -128,6 +137,7 @@ set -eu
 export MACROENERGY_PATH="$MACROENERGY_PATH"
 module load gurobi julia/1.12.4
 export JULIA_PKG_USE_CLI_GIT=true
+export JULIA_DEPOT_PATH="$DEPOT:"
 julia "$ES_ROOT/python/macro_med/warmup.jl" "$OUT/julia_warmup"
 WARM
         )
@@ -139,6 +149,7 @@ cd "$MM"
 export MACROENERGY_PATH="$MACROENERGY_PATH"
 module load gurobi julia/1.12.4
 export JULIA_PKG_USE_CLI_GIT=true
+export JULIA_DEPOT_PATH="$DEPOT:"
 pixi run python build_model.py "$CFG"
 $reduce
 [ -f "$red/run.jl" ] || cp scripts_for_cluster_runs/run.jl "$red/run.jl"
@@ -163,9 +174,9 @@ export OMP_NUM_THREADS=\${LSB_DJOB_NUMPROC:-$CORES}
 export OPENBLAS_NUM_THREADS=1
 export JULIA_PKG_USE_CLI_GIT=true
 export JULIA_PKG_OFFLINE=true        # packages were installed once by the build/warm-up job
-# Each solve writes into its own depot, first in the path; ~/.julia (where the warm-up installed and
+# Each solve writes into its own depot, first in the path; the shared depot (where the warm-up installed and
 # precompiled everything) is read from but never written to, so parallel solves cannot collide there.
-export JULIA_DEPOT_PATH="$OUT/cases/$s/.julia_depot:\$HOME/.julia:"
+export JULIA_DEPOT_PATH="$OUT/cases/$s/.julia_depot:$DEPOT:"
 module load gurobi julia/1.12.4
 julia run.jl
 SOLVE
