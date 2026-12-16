@@ -110,7 +110,8 @@ submit() {
     check_depot
     [[ -f "$CFG" ]] || { echo "$CFG missing: run prepare first" >&2; exit 1; }
     for s in $SCENARIOS; do
-        [[ "$s" == baseline || -f "$LIMITS/$s.csv" ]] || { echo "$LIMITS/$s.csv missing: run prepare first" >&2; exit 1; }
+        local b="${s%_co2*}"     # <scenario>_co2<P> uses <scenario>'s limits
+        [[ "$b" == baseline || -f "$LIMITS/$b.csv" ]] || { echo "$LIMITS/$b.csv missing: run prepare first" >&2; exit 1; }
     done
     mkdir -p logs
     # refuse only if a job for one of THESE scenarios (or a build) is still queued or running
