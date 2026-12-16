@@ -113,10 +113,15 @@ submit() {
         [[ "$s" == baseline || -f "$LIMITS/$s.csv" ]] || { echo "$LIMITS/$s.csv missing: run prepare first" >&2; exit 1; }
     done
     mkdir -p logs
-    if command -v bjobs &>/dev/null && bjobs -w 2>/dev/null | grep -q "mm-siting"; then
-        echo "Siting jobs from an earlier submit are still queued or running (bjobs -w | grep mm-siting)." >&2
-        echo "Stop them first: bkill -J 'mm-siting*' 0" >&2
-        exit 1
+    # refuse only if a job for one of THESE scenarios (or a build) is still queued or running
+    if command -v bjobs &>/dev/null; then
+        local running; running=$(bjobs -w 2>/dev/null | grep -o 'mm-siting-[A-Za-z0-9_]*' || true)
+        for s in $SCENARIOS build; do
+            if grep -qx "mm-siting-$s" <<< "$running"; then
+                echo "mm-siting-$s is still queued or running; wait for it or bkill -J mm-siting-$s 0" >&2
+                exit 1
+            fi
+        done
     fi
     local full="$OUT/full" red="$OUT/full" cut="$OUT/itfr"
     local reduce=""
