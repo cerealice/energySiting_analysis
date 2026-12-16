@@ -8,7 +8,9 @@
 #      bash python/run_macro_med.sh summary   # table of the finished runs
 #
 #  Scenarios: baseline (macro-med's own potentials, no siting limit), technical,
-#  technical_social, siting_weighted, siting.
+#  technical_social, siting_weighted, siting, budget_only. Any of them with a suffix _co2<P>
+#  (e.g. siting_co2300) is the same case at a CO2 price of P EUR/t instead of 100 (ES_MM_SKIP_BUILD
+#  mode: made from the cut case with reprice_co2.py).
 #
 #  One case is built (whole Europe, Italy at NUTS2), cut to Italy + France with macro-med's
 #  cut_case.py (all other borders removed, the Italy–France exchange optimised), and copied
@@ -134,8 +136,13 @@ submit() {
         for s in $SCENARIOS; do
             if [[ ! -f "$OUT/cases/$s/run.jl" ]]; then
                 [[ -f "$OUT/itfr/run.jl" ]] || { echo "$OUT/itfr missing: submit without ES_MM_SKIP_BUILD" >&2; exit 1; }
+                # <scenario>_co2<P>: the same limits at a CO2 price of P EUR/t (the cut case has 100)
+                local base="$s" co2=""
+                if [[ "$s" =~ ^(.+)_co2([0-9]+)$ ]]; then base="${BASH_REMATCH[1]}"; co2="${BASH_REMATCH[2]}"; fi
+                [[ "$base" == baseline || -f "$LIMITS/$base.csv" ]] || { echo "$LIMITS/$base.csv missing" >&2; exit 1; }
                 cp -r "$OUT/itfr" "$OUT/cases/$s"
-                [[ "$s" == baseline ]] || (cd "$MM" && pixi run python "$ES_ROOT/python/macro_med/siting_cap.py" "$OUT/cases/$s" "$LIMITS/$s.csv" --year $YEAR)
+                [[ "$base" == baseline ]] || (cd "$MM" && pixi run python "$ES_ROOT/python/macro_med/siting_cap.py" "$OUT/cases/$s" "$LIMITS/$base.csv" --year $YEAR)
+                [[ -z "$co2" ]] || (cd "$MM" && pixi run python "$ES_ROOT/python/macro_med/reprice_co2.py" "$OUT/cases/$s" "$co2" --year $YEAR)
             fi
         done
         prep_out=$(bsub -J mm-siting-warmup -q "$QUEUE" -P "$PROJECT" -n 2 -W 2:00 -R "span[hosts=1] rusage[mem=16G]" \

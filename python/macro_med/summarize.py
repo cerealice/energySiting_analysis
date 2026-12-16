@@ -2,7 +2,8 @@
 
     python python/macro_med/summarize.py derived/macro_med
 
-Reads <root>/cases/<scenario>/results_*/results (latest) and <root>/limits/<scenario>.csv.
+Reads every <root>/cases/<scenario>/results_*/results (latest); a case named <scenario>_co2<P> is
+compared with baseline_co2<P>, the rest with baseline and <root>/limits/<scenario>.csv.
 Writes <root>/summary.csv (one row per scenario), <root>/new_capacity_by_region.csv and
 <root>/limit_use.csv (new utility solar and onshore wind against each region's siting limit).
 
@@ -86,9 +87,10 @@ def one(root: Path, s: str):
 
     vre = it[it.tech.isin(["solar utility", "onshore wind"])]
     by = vre.groupby(["node", "tech"]).new_capacity.sum().unstack(fill_value=0.0)
-    lim_file = root / "limits" / f"{s}.csv"
+    base = re.sub(r"_co2\d+$", "", s)
+    lim_file = root / "limits" / f"{base}.csv"
     use = None
-    if lim_file.exists() and s != "budget_only":
+    if lim_file.exists() and base != "budget_only":
         lim = pd.read_csv(lim_file, index_col="node")
         use = pd.DataFrame({"scenario": s, "solar_new_MW": by.get("solar utility"), "solar_limit_MW": lim.solar,
                             "wind_new_MW": by.get("onshore wind"), "wind_limit_MW": lim.wind}).fillna(0.0)
@@ -103,7 +105,9 @@ def one(root: Path, s: str):
 def main() -> None:
     root = Path(sys.argv[1] if len(sys.argv) > 1 else "derived/macro_med")
     rows, regs, uses = [], [], []
-    for s in SCEN:
+    found = sorted(p.name for p in (root / "cases").iterdir() if p.is_dir())
+    order = [s for s in SCEN if s in found] + [s for s in found if s not in SCEN]
+    for s in order:
         if not (root / "cases" / s).is_dir() or not list((root / "cases" / s).glob("results_*/results")):
             print(f"  {s}: no results"); continue
         r, g, u = one(root, s)
@@ -111,10 +115,13 @@ def main() -> None:
         if u is not None:
             uses.append(u)
     t = pd.DataFrame(rows).set_index("scenario")
-    b = t.loc["baseline"] if "baseline" in t.index else None
-    if b is not None:
-        t["system_cost_vs_baseline_pct"] = 100 * (t.system_cost_bn / b.system_cost_bn - 1)
-        t["italy_cost_vs_baseline_pct"] = 100 * (t.italy_cost_bn / b.italy_cost_bn - 1)
+    # each case against the baseline at the same CO2 price (baseline, or baseline_co2<P>)
+    co2 = t.index.to_series().str.extract(r"_co2(\d+)$", expand=False).fillna("")
+    t["co2_price"] = [int(c) if c else 100 for c in co2]
+    ref = ["baseline" + (f"_co2{c}" if c else "") for c in co2]
+    for col, out in (("system_cost_bn", "system_cost_vs_baseline_pct"), ("italy_cost_bn", "italy_cost_vs_baseline_pct")):
+        t[out] = [100 * (t.at[s, col] / t.at[r, col] - 1) if r in t.index else float("nan")
+                  for s, r in zip(t.index, ref)]
     t.round(3).to_csv(root / "summary.csv")
     pd.concat(regs).round(3).to_csv(root / "new_capacity_by_region.csv")
     if uses:
