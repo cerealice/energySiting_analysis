@@ -8,6 +8,7 @@ region:
   technical_social  technical × 0.10
   siting_weighted   technical × calibrated probability that the cell gets a plant
   siting            national budget shared out by GBM score × eligible km²
+  budget_only       the same national budget as one limit for all of Italy (no regional split)
 
 Budget for `siting` (MW of new build, 2025 → 2030): Terna–Snam DDS 2026 "Best Estimate" 2030
 minus Terna's end-2025 fleet. Utility-scale solar 54.1 − 24.5 GW = 29.6 GW; onshore wind
@@ -62,6 +63,10 @@ def main() -> None:
         df.round(1).to_csv(OUT / f"{s}.csv")
         rows.append({"scenario": s, "solar_GW": df.solar.sum() / 1000, "wind_GW": df.wind.sum() / 1000})
         print(f"  {s:17s} solar {df.solar.sum() / 1000:9,.1f} GW   wind {df.wind.sum() / 1000:8,.1f} GW")
+    # same national budget as `siting`, but one limit for all of Italy: separates how much from where
+    pd.DataFrame({"solar": [BUDGET_GW["solar"] * 1000], "wind": [BUDGET_GW["wind"] * 1000]},
+                 index=pd.Index(["IT"], name="node")).to_csv(OUT / "budget_only.csv")
+    rows.append({"scenario": "budget_only", "solar_GW": BUDGET_GW["solar"], "wind_GW": BUDGET_GW["wind"]})
     pd.DataFrame(rows).round(2).to_csv(OUT / "summary.csv", index=False)
     wide = pd.concat({s: df for s, df in res.items()}, axis=1)
     wide.columns = [f"{t}_{s}" for s, t in wide.columns]

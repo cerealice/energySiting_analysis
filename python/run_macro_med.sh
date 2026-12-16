@@ -32,7 +32,7 @@ MM="$ES_ROOT/external/macro-med"
 OUT="$ES_ROOT/derived/macro_med"
 CFG="$OUT/italy_siting.yaml"
 LIMITS="$OUT/limits"
-SCENARIOS="${ES_MM_SCENARIOS:-baseline technical technical_social siting_weighted siting}"
+SCENARIOS="${ES_MM_SCENARIOS:-baseline technical technical_social siting_weighted siting budget_only}"
 KEEP="${ES_MM_KEEP:-IT*,FR}"
 YEAR=2030
 QUEUE="${ES_MM_QUEUE:-p_macro}"; PROJECT="${ES_MM_PROJECT:-0588}"
@@ -130,7 +130,14 @@ submit() {
     local prep_out
     if [[ -n "${ES_MM_SKIP_BUILD:-}" ]]; then
         # cases already built: only install the Julia packages once, then solve
-        for s in $SCENARIOS; do [[ -f "$OUT/cases/$s/run.jl" ]] || { echo "$OUT/cases/$s not built: submit without ES_MM_SKIP_BUILD" >&2; exit 1; }; done
+        # a scenario not yet copied from the cut case is made here (copy + its limits)
+        for s in $SCENARIOS; do
+            if [[ ! -f "$OUT/cases/$s/run.jl" ]]; then
+                [[ -f "$OUT/itfr/run.jl" ]] || { echo "$OUT/itfr missing: submit without ES_MM_SKIP_BUILD" >&2; exit 1; }
+                cp -r "$OUT/itfr" "$OUT/cases/$s"
+                [[ "$s" == baseline ]] || (cd "$MM" && pixi run python "$ES_ROOT/python/macro_med/siting_cap.py" "$OUT/cases/$s" "$LIMITS/$s.csv" --year $YEAR)
+            fi
+        done
         prep_out=$(bsub -J mm-siting-warmup -q "$QUEUE" -P "$PROJECT" -n 2 -W 2:00 -R "span[hosts=1] rusage[mem=16G]" \
             -o "logs/mm_warmup.%J.out" -e "logs/mm_warmup.%J.err" <<WARM
 set -eu

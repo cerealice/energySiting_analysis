@@ -9,6 +9,8 @@ keeps macro-med's own potential. Needs the witch-team MacroEnergy.jl `develop` (
 constraints selected by tag).
 
     python python/macro_med/siting_cap.py CASE_DIR derived/macro_med/limits/siting.csv [--year 2030]
+
+A row with node "IT" is one national limit over all Italian regions together (budget_only).
 """
 from __future__ import annotations
 
@@ -47,7 +49,10 @@ def tag_generators(asset_folder: str, limits: pd.DataFrame) -> dict:
                 for inst in block["instance_data"]:
                     node = str(inst.get("location"))
                     if node not in limits.index:
-                        continue
+                        if "IT" in limits.index and node.startswith("IT"):
+                            node = "IT"          # one national limit for all Italian regions
+                        else:
+                            continue
                     tags = inst.get("tags") or []
                     if tag_for(node, group) not in tags:
                         tags.append(tag_for(node, group))

@@ -1,11 +1,14 @@
-"""Summarise the macro-med siting runs: cost, Italian new capacity by technology and region,
-and new Italy–France exchange capacity.
+"""Summarise the macro-med siting runs (Italy NUTS2 + France, 2030).
 
-    python python/macro_med/summarize.py derived/macro_med/cases
+    python python/macro_med/summarize.py derived/macro_med
 
-Reads each case's latest results_*/results/ (MACRO's capacity.csv long format and
-undiscounted_costs.csv) and writes summary.csv and new_capacity_by_region.csv next to the cases.
-Resource ids follow macro-med's naming (<tech>_<NUTS2>_<class>, e.g. solar_utility_ITC1_0).
+Reads <root>/cases/<scenario>/results_*/results (latest) and <root>/limits/<scenario>.csv.
+Writes <root>/summary.csv (one row per scenario), <root>/new_capacity_by_region.csv and
+<root>/limit_use.csv (new utility solar and onshore wind against each region's siting limit).
+
+Italy = nodes whose code starts with IT (the 21 NUTS2 regions). Energy sums are weighted by
+time_weights.csv. CO2 is the fossil CO2 leaving Italian gas, coal and oil plants (co2_edge
+flows, t → Mt); captured CO2 is not counted.
 """
 from __future__ import annotations
 
@@ -15,67 +18,110 @@ from pathlib import Path
 
 import pandas as pd
 
-GROUP = {"solar_utility": "solar_utility", "solar_hsat": "solar_utility", "solar_rooftop": "solar_rooftop",
-         "onwind": "wind_onshore", "offwind_ac": "wind_offshore", "offwind_dc": "wind_offshore",
-         "offwind_float": "wind_offshore"}
-IT = re.compile(r"(IT[A-Z]\d)")
+SCEN = ["baseline", "technical", "technical_social", "siting_weighted", "siting", "budget_only"]
+NODE = re.compile(r"(?<![A-Z])(IT[A-Z]\d|FR)(?![A-Z0-9])")
+TECH = [("solar_utility", "solar utility"), ("solar_hsat", "solar utility"), ("solar_rooftop", "solar rooftop"),
+        ("onwind", "onshore wind"), ("offwind", "offshore wind"), ("ror", "run-of-river"),
+        ("naturalgas_ccgt_cc", "gas CCS"), ("naturalgas", "gas"), ("coal", "coal"), ("oil", "oil"),
+        ("biomass", "biomass"), ("hydrores", "hydro reservoir")]
 
 
-def latest_results(case: Path) -> Path | None:
-    runs = sorted(case.glob("results_*/results"))
-    return runs[-1] if runs else None
+def node_of(rid: str) -> str | None:
+    m = NODE.search(rid.replace("_", " ").replace(" ", "_").replace("_", " "))
+    return m.group(1) if m else None
 
 
-def tech_of(rid: str) -> str | None:
-    for k in sorted(GROUP, key=len, reverse=True):
-        if rid.startswith(k + "_"):
-            return GROUP[k]
-    return None
+def tech_of(rid: str, rtype: str) -> str:
+    if rtype == "Battery":
+        return "battery"
+    for k, name in TECH:
+        if rid.startswith(k):
+            return name
+    return rtype
 
 
-def one(case: Path) -> tuple[dict, pd.DataFrame] | None:
-    res = latest_results(case)
-    if res is None:
-        print(f"  {case.name}: no results yet")
-        return None
+def latest(case: Path) -> Path:
+    return sorted(case.glob("results_*/results"))[-1]
+
+
+def one(root: Path, s: str):
+    res = latest(root / "cases" / s)
     cap = pd.read_csv(res / "capacity.csv")
-    new = cap[cap.variable == "new_capacity"].copy()
-    new["node"] = new.resource_id.astype(str).str.extract(IT, expand=False)
-    row = {"scenario": case.name}
-    cost = pd.read_csv(res / "undiscounted_costs.csv")
-    row["total_cost_bn_eur"] = float(cost.iloc[:, -1].sum()) / 1e9
-    it = new[new.node.notna()].copy()
-    it["tech"] = it.resource_id.map(tech_of)
-    vre = it[it.tech.notna()]
-    for t, v in vre.groupby("tech").value.sum().items():
-        row[f"IT_new_{t}_GW"] = v / 1000
-    ty = it[it.tech.isna()].groupby("resource_type").value.sum()
-    for t, v in ty.items():
-        row[f"IT_new_{t}_GW"] = v / 1000
-    link = new[new.resource_id.astype(str).str.contains("FR") & new.resource_id.astype(str).str.contains("IT")]
-    row["IT_FR_new_link_GW"] = link.value.sum() / 1000
-    by_region = vre.groupby(["node", "tech"]).value.sum().unstack(fill_value=0.0) / 1000
-    by_region.columns = [f"{c}_GW" for c in by_region.columns]
-    return row, by_region.assign(scenario=case.name)
+    cap["node"] = cap.resource_id.astype(str).map(node_of)
+    # power capacity only (edges), not storage MWh
+    edges = cap[cap.component_type.str.contains("Edge") & ~cap.resource_type.str.startswith("TransmissionLink")].copy()
+    edges = edges.drop_duplicates(["resource_id", "component_id"])
+    edges["tech"] = [tech_of(r, t) for r, t in zip(edges.resource_id, edges.resource_type)]
+    # batteries: count the discharge edge only
+    edges = edges[~((edges.tech == "battery") & edges.component_id.str.contains("charge_edge")
+                    & ~edges.component_id.str.contains("discharge"))]
+    it = edges[edges.node.fillna("").str.startswith("IT")]
+
+    row = {"scenario": s}
+    tot = pd.read_csv(res / "undiscounted_costs.csv")
+    row["system_cost_bn"] = float(tot.TotalCost.iloc[0]) / 1e9
+    z = pd.read_csv(res / "undiscounted_costs_by_zone.csv")
+    itz = z[z.zone.str.match(r"^IT[A-Z]\d") & ~z.zone.str.contains("FR")]
+    row["italy_cost_bn"] = itz.Total.sum() / 1e9
+    for t, g in it.groupby("tech"):
+        row[f"new_{t}_GW"] = g.new_capacity.sum() / 1000
+    for t in ("gas",):
+        row[f"retired_{t}_GW"] = it[it.tech == t].retired_capacity.sum() / 1000
+    links = cap[cap.resource_type.str.startswith("TransmissionLink{Electricity}")]
+    row["new_links_IT_GW"] = links[links.resource_id.str.contains("IT")].new_capacity.sum() / 1000
+
+    w = pd.read_csv(res / "time_weights.csv").weight.to_numpy()
+    head = pd.read_csv(res / "flows.csv", nrows=0).columns
+    imp = [c for c in head if "FR_to_IT" in c]
+    gas = [c for c in head if c.startswith("naturalgas") and c.endswith("_elec_edge") and NODE.search(c)
+           and NODE.search(c).group(1).startswith("IT")]
+    co2 = [c for c in head if c.endswith("_co2_edge") and not c.startswith("biomass") and NODE.search(c)
+           and NODE.search(c).group(1).startswith("IT")]
+    f = pd.read_csv(res / "flows.csv", usecols=imp + gas + co2)
+    fi = f[imp].mul(w, axis=0)
+    row["imports_FR_TWh"] = fi.clip(lower=0).to_numpy().sum() / 1e6
+    row["exports_to_FR_TWh"] = -fi.clip(upper=0).to_numpy().sum() / 1e6
+    row["gas_gen_IT_TWh"] = f[gas].mul(w, axis=0).to_numpy().sum() / 1e6
+    row["co2_IT_Mt"] = f[co2].mul(w, axis=0).to_numpy().sum() / 1e6
+
+    vre = it[it.tech.isin(["solar utility", "onshore wind"])]
+    by = vre.groupby(["node", "tech"]).new_capacity.sum().unstack(fill_value=0.0)
+    lim_file = root / "limits" / f"{s}.csv"
+    use = None
+    if lim_file.exists() and s != "budget_only":
+        lim = pd.read_csv(lim_file, index_col="node")
+        use = pd.DataFrame({"scenario": s, "solar_new_MW": by.get("solar utility"), "solar_limit_MW": lim.solar,
+                            "wind_new_MW": by.get("onshore wind"), "wind_limit_MW": lim.wind}).fillna(0.0)
+        use["solar_binding"] = use.solar_new_MW >= 0.99 * use.solar_limit_MW
+        use["wind_binding"] = use.wind_new_MW >= 0.99 * use.wind_limit_MW
+        row["regions_solar_binding"] = int(use.solar_binding.sum())
+        row["regions_wind_binding"] = int(use.wind_binding.sum())
+    reg = it.groupby(["node", "tech"]).new_capacity.sum().unstack(fill_value=0.0) / 1000
+    return row, reg.assign(scenario=s), use
 
 
 def main() -> None:
-    root = Path(sys.argv[1] if len(sys.argv) > 1 else "derived/macro_med/cases")
-    rows, regions = [], []
-    for case in sorted(p for p in root.iterdir() if p.is_dir()):
-        r = one(case)
-        if r:
-            rows.append(r[0]); regions.append(r[1])
-    if not rows:
-        sys.exit(f"no finished runs under {root}")
-    s = pd.DataFrame(rows).set_index("scenario")
-    if "baseline" in s.index:
-        s["cost_vs_baseline_pct"] = 100 * (s.total_cost_bn_eur / s.at["baseline", "total_cost_bn_eur"] - 1)
-    s.round(3).to_csv(root.parent / "summary.csv")
-    pd.concat(regions).round(3).to_csv(root.parent / "new_capacity_by_region.csv")
-    with pd.option_context("display.width", 200, "display.max_columns", 30):
-        print(s.round(2).T)
-    print(f"Wrote {root.parent / 'summary.csv'} and new_capacity_by_region.csv")
+    root = Path(sys.argv[1] if len(sys.argv) > 1 else "derived/macro_med")
+    rows, regs, uses = [], [], []
+    for s in SCEN:
+        if not (root / "cases" / s).is_dir() or not list((root / "cases" / s).glob("results_*/results")):
+            print(f"  {s}: no results"); continue
+        r, g, u = one(root, s)
+        rows.append(r); regs.append(g)
+        if u is not None:
+            uses.append(u)
+    t = pd.DataFrame(rows).set_index("scenario")
+    b = t.loc["baseline"] if "baseline" in t.index else None
+    if b is not None:
+        t["system_cost_vs_baseline_pct"] = 100 * (t.system_cost_bn / b.system_cost_bn - 1)
+        t["italy_cost_vs_baseline_pct"] = 100 * (t.italy_cost_bn / b.italy_cost_bn - 1)
+    t.round(3).to_csv(root / "summary.csv")
+    pd.concat(regs).round(3).to_csv(root / "new_capacity_by_region.csv")
+    if uses:
+        pd.concat(uses).round(1).to_csv(root / "limit_use.csv")
+    with pd.option_context("display.width", 220, "display.max_columns", 40, "display.max_rows", 80):
+        print(t.round(2).T)
+    print(f"Wrote {root}/summary.csv, new_capacity_by_region.csv, limit_use.csv")
 
 
 if __name__ == "__main__":
